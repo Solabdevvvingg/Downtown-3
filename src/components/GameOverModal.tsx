@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Award,
   Check,
   Clock,
   Copy,
   Download,
+  FastForward,
+  Flame,
   Play,
   Share2,
   Swords,
+  Target,
   Timer,
   TrendingUp,
   Trophy,
@@ -23,6 +27,7 @@ import {
   RACK_CONFIGS,
   TOTAL_BALLS,
 } from '../game/constants';
+import { CAREER_MILESTONES, getUnlockedMilestonesCount } from '../game/milestones';
 import { generateShareScorecard, ShareSnippetResult } from '../game/shareCard';
 import { normalizeOpponentKey } from '../game/storage';
 import { formatFastBreakMs, formatSplitDeltaMs } from '../game/timeFormat';
@@ -53,6 +58,7 @@ interface GameOverModalProps {
   onAcceptFriend?: (pairId: string, friendName: string) => Promise<void> | void;
   onSendMatchInvite?: (targetUid: string, targetName: string, isRematch: boolean) => void;
   onCancelMatchInvite?: (inviteId: string) => void;
+  onOpenMilestones?: () => void;
   onOpenHighlightReplay?: () => void;
   onBackToTitle: () => void;
 }
@@ -165,6 +171,226 @@ const ShotAccuracyChart: React.FC<{ breakdown: TimingBreakdown }> = ({ breakdown
             );
           })}
         </div>
+      </div>
+    </div>
+  );
+};
+
+interface RackBreakdownBall {
+  status: 'PENDING' | 'IN_AIR' | 'MADE' | 'MISSED';
+  isMoney: boolean;
+  pointsAwarded: number;
+  multiplierUsed?: number;
+}
+
+const RackShotBreakdownCard: React.FC<{
+  balls: RackBreakdownBall[];
+  shotChart?: ShotChartEntry[];
+  isHeatCheck?: boolean;
+  headerRight?: React.ReactNode;
+}> = ({ balls, shotChart, isHeatCheck = false, headerRight }) => {
+  const spotStats = useMemo(() => {
+    return RACK_CONFIGS.map((rack) => {
+      if (isHeatCheck && shotChart) {
+        const spotShots = shotChart.filter(
+          (s) => s.rackIndex === rack.id && (s.status === 'MADE' || s.status === 'MISSED')
+        );
+        const made = spotShots.filter((s) => s.status === 'MADE').length;
+        const attempted = spotShots.length;
+        const pct = attempted > 0 ? Math.round((made / attempted) * 100) : null;
+        const pts = spotShots.reduce((sum, s) => sum + s.pointsAwarded, 0);
+        const displayBalls: RackBreakdownBall[] = spotShots.slice(-8).map((s) => ({
+          status: s.status,
+          isMoney: s.isMoney,
+          pointsAwarded: s.pointsAwarded,
+        }));
+        return { rack, made, attempted, pct, pts, balls: displayBalls };
+      }
+
+      const startIdx = getSlotIndex(rack.id, 0);
+      const count = getRackBallCount(rack.id);
+      const rackBalls = balls.slice(startIdx, startIdx + count);
+      const made = rackBalls.filter((b) => b.status === 'MADE').length;
+      const attempted = rackBalls.filter(
+        (b) => b.status === 'MADE' || b.status === 'MISSED'
+      ).length;
+      const pct = attempted > 0 ? Math.round((made / attempted) * 100) : null;
+      const pts = rackBalls.reduce((sum, b) => sum + b.pointsAwarded, 0);
+      return { rack, made, attempted, pct, pts, balls: rackBalls };
+    });
+  }, [balls, isHeatCheck, shotChart]);
+
+  const attemptedSpots = spotStats.filter((s) => s.attempted > 0 && s.pct !== null);
+  const weakCandidateSpots = attemptedSpots.filter((s) => (s.pct ?? 100) < 100);
+  const weakestSpot =
+    weakCandidateSpots.length > 0
+      ? weakCandidateSpots.reduce((worst, cur) => {
+          const curPct = cur.pct ?? 100;
+          const worstPct = worst.pct ?? 100;
+          if (curPct !== worstPct) return curPct < worstPct ? cur : worst;
+          const curMisses = cur.attempted - cur.made;
+          const worstMisses = worst.attempted - worst.made;
+          if (curMisses !== worstMisses) return curMisses > worstMisses ? cur : worst;
+          return cur.pts < worst.pts ? cur : worst;
+        })
+      : null;
+
+  const hotSpot =
+    attemptedSpots.length > 0
+      ? attemptedSpots
+          .filter((s) => s.made > 0 && s.rack.id !== weakestSpot?.rack.id)
+          .reduce<(typeof spotStats)[number] | null>((best, cur) => {
+            if (!best) return cur;
+            const curPct = cur.pct ?? 0;
+            const bestPct = best.pct ?? 0;
+            if (curPct !== bestPct) return curPct > bestPct ? cur : best;
+            if (cur.made !== best.made) return cur.made > best.made ? cur : best;
+            return cur.pts > best.pts ? cur : best;
+          }, null)
+      : null;
+
+  return (
+    <div
+      className="bg-[#05070B] border border-white/30 rounded-[2px] p-3.5 mb-4"
+      aria-label="Per-Rack Made vs Attempted Breakdown"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+        <div className="flex items-center gap-1.5">
+          <Target className="w-3.5 h-3.5 text-[#00ffaa]" />
+          <span className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFFFFF]">
+            {isHeatCheck ? 'Spot-by-Spot Shooting' : 'Per-Rack Shooting Breakdown'}
+          </span>
+        </div>
+        {headerRight && (
+          <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#F8FAFC] tabular-nums">
+            {headerRight}
+          </span>
+        )}
+      </div>
+
+      {attemptedSpots.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 mb-3 font-mono text-[10px] tabular-nums">
+          {weakestSpot ? (
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[2px] bg-[#240B10] border border-[#F87171]/60 text-[#FECACA]">
+              <span className="font-bold uppercase tracking-wider text-[#F87171]">Weakest Spot:</span>
+              <span className="font-extrabold text-[#FFFFFF]">{weakestSpot.rack.label}</span>
+              <span className="text-[#FECACA]">
+                ({weakestSpot.made}/{weakestSpot.attempted} · {weakestSpot.pct}%)
+              </span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[2px] bg-[#04241B] border border-[#00ffaa]/60 text-[#A7F3D0]">
+              <span className="font-bold uppercase tracking-wider">Perfect Sheet · No Weak Spots</span>
+            </div>
+          )}
+          {hotSpot && (
+            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[2px] bg-[#04241B] border border-[#00ffaa]/50 text-[#A7F3D0]">
+              <span className="font-bold uppercase tracking-wider text-[#00ffaa]">Hot Spot:</span>
+              <span className="font-extrabold text-[#FFFFFF]">{hotSpot.rack.shortLabel}</span>
+              <span>
+                ({hotSpot.made}/{hotSpot.attempted} · {hotSpot.pct}%)
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        {spotStats.map(({ rack, made, attempted, pct, pts, balls: rackBalls }) => {
+          const isWeakest = weakestSpot?.rack.id === rack.id;
+          const isHot = hotSpot?.rack.id === rack.id;
+          const borderCls = isWeakest
+            ? 'border-[#F87171]/80 bg-[#14090D]'
+            : isHot
+              ? 'border-[#00ffaa]/75 bg-[#071511]'
+              : 'border-white/25 bg-[#0B0F18]';
+          const barColor =
+            pct === null
+              ? 'bg-white/15'
+              : pct >= 70
+                ? 'bg-[#00ffaa]'
+                : pct >= 40
+                  ? 'bg-[#FBBF24]'
+                  : 'bg-[#F87171]';
+          const pctColor =
+            pct === null
+              ? 'text-white/50'
+              : pct >= 70
+                ? 'text-[#00ffaa]'
+                : pct >= 40
+                  ? 'text-[#FEF08A]'
+                  : 'text-[#FECACA]';
+
+          return (
+            <div
+              key={rack.id}
+              className={`border rounded-[2px] p-2.5 flex flex-col justify-between gap-1.5 ${borderCls}`}
+            >
+              <div className="flex items-center justify-between gap-1">
+                <span className="font-mono text-[10px] sm:text-[11px] font-bold text-[#FFFFFF] whitespace-nowrap">
+                  {rack.shortLabel}
+                </span>
+                {isWeakest ? (
+                  <span className="font-mono text-[9px] font-extrabold uppercase tracking-wider text-[#F87171]">
+                    Weak
+                  </span>
+                ) : isHot ? (
+                  <span className="font-mono text-[9px] font-extrabold uppercase tracking-wider text-[#00ffaa]">
+                    Hot
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="flex items-baseline justify-between gap-1 tabular-nums">
+                <span className="font-mono text-sm font-extrabold text-[#FFFFFF]">
+                  {made}
+                  <span className="text-white/55 font-semibold">/{attempted}</span>
+                </span>
+                <span className={`font-mono text-[11px] font-bold ${pctColor}`}>
+                  {pct !== null ? `${pct}%` : '—'}
+                </span>
+              </div>
+
+              <div className="w-full h-1.5 bg-[#05070B] rounded-[1px] overflow-hidden border border-white/15">
+                <div
+                  className={`h-full transition-all duration-300 ${barColor}`}
+                  style={{ width: `${pct ?? 0}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-1 pt-0.5">
+                <div className="flex items-center gap-0.5 flex-wrap">
+                  {rackBalls.length > 0 ? (
+                    rackBalls.map((b, i) => {
+                      let color = 'bg-white/25';
+                      if (b.status === 'MADE') {
+                        color = b.isMoney ? 'bg-[#FBBF24]' : 'bg-[#00ffaa]';
+                      } else if (b.status === 'MISSED') {
+                        color = 'bg-[#F87171]';
+                      }
+                      return (
+                        <span
+                          key={i}
+                          className={`w-2 h-2 rounded-full ${color}`}
+                          title={
+                            b.status === 'MADE'
+                              ? `+${b.pointsAwarded}${b.multiplierUsed ? ` (${b.multiplierUsed}x)` : ''}`
+                              : b.status
+                          }
+                        />
+                      );
+                    })
+                  ) : (
+                    <span className="font-mono text-[9px] text-white/45">No shots</span>
+                  )}
+                </div>
+                <span className="font-mono text-[10px] font-bold text-[#F8FAFC] tabular-nums">
+                  +{pts}
+                </span>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -853,7 +1079,7 @@ const RivalriesCard: React.FC<{
                                 false
                               )
                             }
-                            className="min-h-[34px] px-2.5 py-1 rounded-[2px] bg-[#04241B] hover:bg-[#00ffaa] border border-[#00ffaa]/75 text-[#A7F3D0] hover:text-[#05070B] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] font-mono text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+                            className="min-h-[44px] px-3 py-1.5 rounded-[2px] bg-[#04241B] hover:bg-[#00ffaa] border border-[#00ffaa]/75 text-[#A7F3D0] hover:text-[#05070B] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] font-mono text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
                           >
                             {alreadySent ? 'Sent' : 'Challenge'}
                           </button>
@@ -886,7 +1112,7 @@ const RivalriesCard: React.FC<{
             <button
               type="button"
               onClick={() => setShowAll((prev) => !prev)}
-              className="w-full py-1.5 font-mono text-[10px] uppercase tracking-wider font-bold text-[#FFFFFF] bg-[#141824] hover:bg-[#1E2434] border border-white/30 rounded-[2px] transition-colors cursor-pointer"
+              className="w-full min-h-[44px] py-2 font-mono text-[10px] uppercase tracking-wider font-bold text-[#FFFFFF] bg-[#141824] hover:bg-[#1E2434] border border-white/30 rounded-[2px] transition-colors cursor-pointer"
             >
               {showAll ? 'Show Fewer Rivals' : `Show All Rivals (${listedRivals.length})`}
             </button>
@@ -1302,6 +1528,296 @@ const CourtShotHeatMap: React.FC<{
   );
 };
 
+interface ScoreBreakdownData {
+  madeCount: number;
+  attemptsCount: number;
+  moneyMadeCount: number;
+  bestStreak: number;
+  endingMultiplier: number;
+  displayMultiplier: number;
+  baseMakePts: number;
+  moneyBonusPts: number;
+  streakBonusPts: number;
+  finalScore: number;
+}
+
+function computeScoreBreakdown(hud: HudSnapshot): ScoreBreakdownData {
+  const me =
+    hud.mode === 'PVP' && hud.pvpMatch
+      ? hud.pvpMatch.players.find((p) => p.id === hud.myPlayerId)
+      : undefined;
+
+  const finalScore = me?.score ?? hud.score;
+  const madeCount = me?.madeCount ?? hud.madeCount;
+  const attemptsCount = me?.attemptsCount ?? hud.attemptsCount;
+  const moneyMadeCount = me
+    ? me.balls.filter((b) => b.status === 'MADE' && b.isMoney).length
+    : hud.moneyMadeCount;
+  const bestStreak = me?.bestStreak ?? hud.bestStreak;
+  const endingMultiplier = Math.max(1, me?.multiplier ?? hud.multiplier);
+  const displayMultiplier =
+    endingMultiplier > 1 ? endingMultiplier : Math.max(1, bestStreak);
+
+  const baseMakePts = Math.min(madeCount, finalScore);
+  const moneyBonusPts = Math.min(moneyMadeCount, Math.max(0, finalScore - baseMakePts));
+  const streakBonusPts = Math.max(0, finalScore - baseMakePts - moneyBonusPts);
+
+  return {
+    madeCount,
+    attemptsCount,
+    moneyMadeCount,
+    bestStreak,
+    endingMultiplier,
+    displayMultiplier,
+    baseMakePts,
+    moneyBonusPts,
+    streakBonusPts,
+    finalScore,
+  };
+}
+
+interface TallyAnimationState {
+  isComplete: boolean;
+  stage: 1 | 2 | 3 | 4;
+  displayedMade: number;
+  displayedMadePts: number;
+  displayedMoneyMade: number;
+  displayedMoneyPts: number;
+  displayedMultiplier: number;
+  displayedStreakPts: number;
+  displayedTotal: number;
+  skip: () => void;
+}
+
+function easeOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3);
+}
+
+function useScoreBreakdownTally(breakdown: ScoreBreakdownData): TallyAnimationState {
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }, []);
+
+  const [progress, setProgress] = useState<number>(prefersReducedMotion ? 1 : 0);
+  const [skipped, setSkipped] = useState<boolean>(prefersReducedMotion);
+
+  const runKey = `${breakdown.finalScore}-${breakdown.madeCount}-${breakdown.moneyMadeCount}-${breakdown.bestStreak}`;
+
+  useEffect(() => {
+    if (prefersReducedMotion || breakdown.finalScore <= 0 && breakdown.madeCount <= 0) {
+      setSkipped(true);
+      setProgress(1);
+      return;
+    }
+
+    setSkipped(false);
+    setProgress(0);
+
+    let rafId = 0;
+    const totalMs = 1850;
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const p = Math.min(1, elapsed / totalMs);
+      setProgress(p);
+      if (p < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [runKey, prefersReducedMotion, breakdown.finalScore, breakdown.madeCount]);
+
+  const effectiveP = skipped ? 1 : progress;
+  const isComplete = effectiveP >= 1;
+
+  // Staggered phase progress:
+  // 0.00 -> 0.32: Made Balls
+  // 0.28 -> 0.63: Money Ball Bonus
+  // 0.58 -> 0.92: Streak Multiplier
+  // 0.92 -> 1.00: Final Score lock-in
+  const pMade = easeOutCubic(effectiveP / 0.32);
+  const pMoney = easeOutCubic((effectiveP - 0.28) / 0.35);
+  const pStreak = easeOutCubic((effectiveP - 0.58) / 0.34);
+
+  const displayedMade = Math.round(breakdown.madeCount * pMade);
+  const displayedMadePts = Math.round(breakdown.baseMakePts * pMade);
+  const displayedMoneyMade = Math.round(breakdown.moneyMadeCount * pMoney);
+  const displayedMoneyPts = Math.round(breakdown.moneyBonusPts * pMoney);
+  const displayedMultiplier = Math.max(
+    1,
+    Math.round(1 + (breakdown.displayMultiplier - 1) * pStreak)
+  );
+  const displayedStreakPts = Math.round(breakdown.streakBonusPts * pStreak);
+
+  const displayedTotal = isComplete
+    ? breakdown.finalScore
+    : Math.min(
+        breakdown.finalScore,
+        displayedMadePts + displayedMoneyPts + displayedStreakPts
+      );
+
+  const stage: 1 | 2 | 3 | 4 = isComplete
+    ? 4
+    : effectiveP >= 0.58
+      ? 3
+      : effectiveP >= 0.28
+        ? 2
+        : 1;
+
+  return {
+    isComplete,
+    stage,
+    displayedMade,
+    displayedMadePts,
+    displayedMoneyMade,
+    displayedMoneyPts,
+    displayedMultiplier,
+    displayedStreakPts,
+    displayedTotal,
+    skip: () => {
+      setSkipped(true);
+      setProgress(1);
+    },
+  };
+}
+
+const PerformanceBreakdownSequence: React.FC<{
+  breakdown: ScoreBreakdownData;
+  tally: TallyAnimationState;
+}> = ({ breakdown, tally }) => {
+  const step1Active = tally.stage === 1;
+  const step2Active = tally.stage === 2;
+  const step3Active = tally.stage === 3;
+  const completed = tally.isComplete;
+
+  return (
+    <div
+      className={`bg-[#05070B] border rounded-[2px] p-3.5 mb-4 transition-colors duration-200 ${
+        completed ? 'border-[#00ffaa]/75' : 'border-white/35'
+      }`}
+      aria-label="Performance Score Breakdown"
+    >
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Zap className="w-3.5 h-3.5 text-[#00ffaa] shrink-0" aria-hidden="true" />
+          <span className="font-mono text-[11px] font-bold uppercase tracking-[0.12em] text-[#FFFFFF] truncate">
+            {completed ? 'Score Breakdown Complete' : 'Tallying Performance...'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {!completed ? (
+            <button
+              type="button"
+              onClick={tally.skip}
+              className="min-h-[44px] -my-2 px-2.5 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 font-mono text-[10px] font-bold uppercase tracking-wider text-[#00ffaa] hover:text-[#FFFFFF] inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FastForward className="w-3 h-3 shrink-0" aria-hidden="true" />
+              <span>Skip Tally</span>
+            </button>
+          ) : (
+            <span className="font-mono text-[11px] font-bold text-[#00ffaa] tabular-nums">
+              Total: {breakdown.finalScore} pts
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        {/* Step 1: Made Balls */}
+        <div
+          className={`rounded-[2px] border p-2.5 transition-colors duration-200 ${
+            step1Active
+              ? 'bg-[#081C15] border-[#00ffaa]'
+              : 'bg-[#0A0D14] border-white/25'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#F8FAFC]">
+              <Target className="w-3 h-3 text-[#00ffaa] shrink-0" aria-hidden="true" />
+              <span>Made Balls</span>
+            </span>
+            <span className="font-mono text-[11px] font-bold text-[#00ffaa] tabular-nums">
+              +{tally.displayedMadePts} pts
+            </span>
+          </div>
+          <div className="font-mono text-lg font-extrabold text-[#FFFFFF] tabular-nums leading-tight mt-1">
+            {tally.displayedMade}
+            <span className="text-xs font-semibold text-[#CBD5E1] ml-1">
+              / {breakdown.attemptsCount} shots
+            </span>
+          </div>
+        </div>
+
+        {/* Step 2: Money Ball Bonus */}
+        <div
+          className={`rounded-[2px] border p-2.5 transition-colors duration-200 ${
+            step2Active
+              ? 'bg-[#221A05] border-[#FBBF24]'
+              : tally.stage > 2 && breakdown.moneyBonusPts > 0
+                ? 'bg-[#120F07] border-[#FBBF24]/60'
+                : 'bg-[#0A0D14] border-white/25'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#FEF08A]">
+              <Trophy className="w-3 h-3 text-[#FBBF24] shrink-0" aria-hidden="true" />
+              <span>Money Bonus</span>
+            </span>
+            <span className="font-mono text-[11px] font-bold text-[#FEF08A] tabular-nums">
+              +{tally.displayedMoneyPts} pts
+            </span>
+          </div>
+          <div className="font-mono text-lg font-extrabold text-[#FEF08A] tabular-nums leading-tight mt-1">
+            {tally.displayedMoneyMade}
+            <span className="text-xs font-semibold text-[#F8FAFC] ml-1">
+              money {tally.displayedMoneyMade === 1 ? 'make' : 'makes'}
+            </span>
+          </div>
+        </div>
+
+        {/* Step 3: Streak Multiplier */}
+        <div
+          className={`rounded-[2px] border p-2.5 transition-colors duration-200 ${
+            step3Active
+              ? 'bg-[#071D26] border-[#38BDF8]'
+              : tally.stage > 3 && breakdown.streakBonusPts > 0
+                ? 'bg-[#09151E] border-[#38BDF8]/55'
+                : 'bg-[#0A0D14] border-white/25'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#E0F2FE]">
+              <Flame className="w-3 h-3 text-[#38BDF8] shrink-0" aria-hidden="true" />
+              <span>Multiplier</span>
+            </span>
+            <span className="font-mono text-[11px] font-bold text-[#7DD3FC] tabular-nums">
+              +{tally.displayedStreakPts} pts
+            </span>
+          </div>
+          <div className="font-mono text-lg font-extrabold text-[#FFFFFF] tabular-nums leading-tight mt-1">
+            {tally.displayedMultiplier}x
+            <span className="text-xs font-semibold text-[#CBD5E1] ml-1">
+              {breakdown.endingMultiplier > 1
+                ? 'final mult'
+                : breakdown.bestStreak > 1
+                  ? `(${breakdown.bestStreak} streak)`
+                  : 'base'}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   hud,
   playerName,
@@ -1315,6 +1831,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onAcceptFriend,
   onSendMatchInvite,
   onCancelMatchInvite,
+  onOpenMilestones,
   onOpenHighlightReplay,
   onBackToTitle,
 }) => {
@@ -1324,6 +1841,9 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   const [copyNote, setCopyNote] = useState<string | null>(null);
   const [friendBusy, setFriendBusy] = useState(false);
   const [friendStatusMsg, setFriendStatusMsg] = useState<string | null>(null);
+
+  const scoreBreakdown = useMemo(() => computeScoreBreakdown(hud), [hud]);
+  const scoreTally = useScoreBreakdownTally(scoreBreakdown);
 
   const handleOpenShare = async () => {
     setIsGeneratingShare(true);
@@ -1413,12 +1933,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     if (!shareSnippet) return null;
     return (
       <div
-        className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm p-3 sm:p-5"
+        className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070B]/95 p-3 sm:p-5"
         role="dialog"
         aria-modal="true"
         aria-label="Share Contest Scorecard"
       >
-        <div className="w-full max-w-xl bg-[#0A0D14] border border-white/35 rounded-[4px] p-4 sm:p-5 shadow-2xl">
+        <div className="w-full max-w-xl max-h-[92dvh] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-4 sm:p-5 shadow-2xl">
           <div className="flex items-center justify-between gap-3 mb-3">
             <div>
               <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#00ffaa] mb-0.5">
@@ -1435,7 +1955,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               type="button"
               onClick={() => setShareSnippet(null)}
               aria-label="Close Share Scorecard"
-              className="w-9 h-9 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] flex items-center justify-center cursor-pointer transition-colors"
+              className="w-11 h-11 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] flex items-center justify-center cursor-pointer transition-colors shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1465,7 +1985,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <button
               type="button"
               onClick={handleCopyImage}
-              className="flex-1 min-h-[42px] px-3.5 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="flex-1 min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               {copyStatus === 'IMAGE_COPIED' ? (
                 <>
@@ -1483,7 +2003,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <button
               type="button"
               onClick={handleCopyText}
-              className="min-h-[42px] px-3.5 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               {copyStatus === 'TEXT_COPIED' ? (
                 <>
@@ -1501,7 +2021,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             <a
               href={shareSnippet.dataUrl}
               download={shareSnippet.fileName}
-              className="min-h-[42px] px-3.5 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Download PNG</span>
@@ -1511,7 +2031,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               <button
                 type="button"
                 onClick={handleNativeShare}
-                className="min-h-[42px] px-3.5 py-2 rounded-[2px] bg-[#FFFFFF] hover:bg-[#E2E8F0] text-[#05070B] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#FFFFFF] hover:bg-[#E2E8F0] text-[#05070B] font-mono text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 <span>Share...</span>
@@ -1542,14 +2062,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.22 }}
-        className="absolute inset-0 z-20 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm p-3 sm:p-4"
+        className="absolute inset-0 z-20 flex items-center justify-center bg-[#05070B]/95 p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 18 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 12 }}
           transition={{ type: 'spring', stiffness: 340, damping: 28 }}
-          className="w-full max-w-lg max-h-[92dvh] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 shadow-2xl"
+          className="w-full max-w-lg md:max-w-2xl max-h-[92dvh] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 shadow-2xl"
         >
           <div className="border-b border-white/30 pb-4 mb-4 flex items-end justify-between gap-3">
             <div className="min-w-0 flex-1">
@@ -1586,7 +2106,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                 {me?.name ?? 'You'}
               </div>
               <div className="font-mono text-3xl sm:text-4xl font-bold text-[#FFFFFF] tabular-nums mb-2">
-                {myScore}
+                {scoreTally.displayedTotal}
               </div>
               <div className="font-mono text-[11px] font-medium text-[#F8FAFC] space-y-1 tabular-nums">
                 <div>Made: {me?.madeCount ?? hud.madeCount}/{TOTAL_BALLS}</div>
@@ -1642,7 +2162,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                           setFriendBusy(false);
                         }
                       }}
-                      className="mt-2.5 w-full min-h-[38px] px-2.5 py-1.5 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-[10px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="mt-2.5 w-full min-h-[44px] px-2.5 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-[10px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" />
                       <span>Accept Friend</span>
@@ -1675,7 +2195,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                         setFriendBusy(false);
                       }
                     }}
-                    className="mt-2.5 w-full min-h-[38px] px-2.5 py-1.5 rounded-[2px] bg-[#141824] hover:bg-[#00ffaa] border border-white/35 hover:border-[#00ffaa] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] disabled:border-white/20 text-[#FFFFFF] hover:text-[#05070B] font-mono text-[10px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="mt-2.5 w-full min-h-[44px] px-2.5 py-2 rounded-[2px] bg-[#141824] hover:bg-[#00ffaa] border border-white/35 hover:border-[#00ffaa] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] disabled:border-white/20 text-[#FFFFFF] hover:text-[#05070B] font-mono text-[10px] font-bold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>{friendBusy ? 'Sending...' : 'Add Friend'}</span>
@@ -1684,6 +2204,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
               })()}
             </div>
           </div>
+
+          <PerformanceBreakdownSequence breakdown={scoreBreakdown} tally={scoreTally} />
 
           {friendStatusMsg && (
             <div className="mb-3 px-3 py-2 rounded-[2px] bg-[#04241B] border border-[#00ffaa]/75 font-mono text-[11px] font-semibold text-[#A7F3D0]">
@@ -1719,6 +2241,11 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
           <ShotAccuracyChart breakdown={hud.timingBreakdown} />
 
+          <RackShotBreakdownCard
+            balls={me?.balls ?? hud.balls}
+            headerRight={`Swishes: ${me?.swishCount ?? hud.swishCount} · ${me?.madeCount ?? hud.madeCount}/${TOTAL_BALLS} Made`}
+          />
+
           <CareerComparisonCard
             baseline={hud.careerBaseline}
             currentScore={myScore}
@@ -1738,6 +2265,23 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           />
 
           {/* Career Totals Footer Strip */}
+          {onOpenMilestones && (
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="font-mono text-[10px] uppercase tracking-[0.12em] font-bold text-[#F8FAFC]">
+                Career Totals ({hud.career.contestsPlayed} Contests)
+              </span>
+              <button
+                type="button"
+                onClick={onOpenMilestones}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-[#FDE047]/60 text-[#FEF08A] font-mono text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer tabular-nums"
+              >
+                <Award className="w-3 h-3 shrink-0" />
+                <span>
+                  Milestones ({getUnlockedMilestonesCount(hud.career)}/{CAREER_MILESTONES.length})
+                </span>
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-4 gap-2 bg-[#05070B] border border-white/30 rounded-[2px] p-3 mb-5 text-center">
             <div>
               <div className="font-mono text-[9px] font-bold uppercase tracking-wider text-[#F8FAFC]">
@@ -1843,14 +2387,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.22 }}
-      className="absolute inset-0 z-20 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm p-3 sm:p-4"
+      className="absolute inset-0 z-20 flex items-center justify-center bg-[#05070B]/95 p-3 sm:p-5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.95, y: 18 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 12 }}
         transition={{ type: 'spring', stiffness: 340, damping: 28 }}
-        className="w-full max-w-lg max-h-[92dvh] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 shadow-2xl"
+        className="w-full max-w-lg md:max-w-2xl max-h-[92dvh] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-end justify-between gap-4 border-b border-white/30 pb-4 mb-4">
@@ -1874,12 +2418,12 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                   {formatFastBreakMs(fastBreakFinalMs)}
                 </div>
                 <div className="font-mono text-base sm:text-lg font-bold text-[#FFFFFF] tabular-nums whitespace-nowrap">
-                  {hud.score} pts
+                  {scoreTally.displayedTotal} pts
                 </div>
               </div>
             ) : (
               <div className="font-mono text-4xl sm:text-5xl font-bold text-[#FFFFFF] leading-none tabular-nums">
-                {hud.score}
+                {scoreTally.displayedTotal}
               </div>
             )}
           </div>
@@ -1897,6 +2441,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
             </div>
           </div>
         </div>
+
+        <PerformanceBreakdownSequence breakdown={scoreBreakdown} tally={scoreTally} />
 
         {/* 4-Column Contest Stats */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 mb-4">
@@ -2019,67 +2565,41 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           onSendMatchInvite={onSendMatchInvite}
         />
 
-        {/* 6-Spot Shot Breakdown */}
-        <div className="mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] font-bold uppercase tracking-wider text-[#F8FAFC] mb-2">
-            <span>{isHeatCheck ? 'Active Rack Snapshot' : 'Rack + Half-Court Breakdown'}</span>
-            <span>
+        {/* 6-Spot Per-Rack Made vs Attempted Breakdown */}
+        <RackShotBreakdownCard
+          balls={hud.balls}
+          shotChart={hud.shotChart}
+          isHeatCheck={isHeatCheck}
+          headerRight={
+            <>
               Swishes: {hud.swishCount} ·{' '}
               {isFastBreak
                 ? `Finish: ${formatFastBreakMs(fastBreakFinalMs)}`
                 : isHeatCheck
                   ? 'No Clock · Moving Hoop'
                   : `Left: ${hud.timeLeft.toFixed(1)}s`}
-            </span>
-          </div>
-          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 sm:gap-2">
-            {RACK_CONFIGS.map((rack) => {
-              const startIdx = getSlotIndex(rack.id, 0);
-              const count = getRackBallCount(rack.id);
-              const rackBalls = hud.balls.slice(startIdx, startIdx + count);
-              const rackPts = rackBalls.reduce((sum, b) => sum + b.pointsAwarded, 0);
-              return (
-                <div
-                  key={rack.id}
-                  className="bg-[#05070B] border border-white/30 rounded-[2px] p-2 flex flex-col items-center gap-1.5"
-                >
-                  <span className="font-mono text-[10px] sm:text-[11px] font-bold text-[#FFFFFF] whitespace-nowrap">
-                    {rack.shortLabel}
-                  </span>
-                  <div className="flex items-center gap-0.5 sm:gap-1">
-                    {rackBalls.map((b, i) => {
-                      let color = 'bg-white/30';
-                      if (b.status === 'MADE') {
-                        color = b.isMoney ? 'bg-[#FBBF24]' : 'bg-[#00ffaa]';
-                      } else if (b.status === 'MISSED') {
-                        color = 'bg-[#F87171]';
-                      }
-                      return (
-                        <span
-                          key={i}
-                          className={`w-2 h-2 sm:w-2.5 sm:h-2.5 rounded-full ${color}`}
-                          title={
-                            b.status === 'MADE'
-                              ? `+${b.pointsAwarded} (${b.multiplierUsed}x)`
-                              : b.status
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                  <span className="font-mono text-xs font-bold text-[#FFFFFF] tabular-nums">
-                    +{rackPts}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+            </>
+          }
+        />
 
         {/* Cumulative Career Stats Across All Sessions */}
         <div className="border-t border-white/30 pt-3.5 mb-5">
-          <div className="font-mono text-[10px] uppercase tracking-[0.12em] font-bold text-[#F8FAFC] mb-2">
-            Career Totals ({hud.career.contestsPlayed} Contests)
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div className="font-mono text-[10px] uppercase tracking-[0.12em] font-bold text-[#F8FAFC]">
+              Career Totals ({hud.career.contestsPlayed} Contests)
+            </div>
+            {onOpenMilestones && (
+              <button
+                type="button"
+                onClick={onOpenMilestones}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-[#FDE047]/60 text-[#FEF08A] font-mono text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer tabular-nums"
+              >
+                <Award className="w-3 h-3 shrink-0" />
+                <span>
+                  Milestones ({getUnlockedMilestonesCount(hud.career)}/{CAREER_MILESTONES.length})
+                </span>
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-3 gap-2 text-center bg-[#05070B] border border-white/30 rounded-[2px] p-2.5">
             <div>

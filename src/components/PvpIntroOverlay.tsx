@@ -42,7 +42,7 @@ const MatchupProfileCard: React.FC<ProfileCardProps> = ({ player, isMe, delay, r
       initial={{ opacity: 0, x: isMe ? -22 : 22, y: 12 }}
       animate={{ opacity: 1, x: 0, y: 0 }}
       transition={{ type: 'spring', stiffness: 320, damping: 26, delay }}
-      className={`bg-[#05070B]/98 backdrop-blur-md border rounded-[4px] p-3 sm:p-4 shadow-2xl min-w-0 ${
+      className={`bg-[#05070B]/98 border rounded-[4px] p-3 sm:p-4 shadow-2xl min-w-0 ${
         isMe
           ? 'border-[#00ffaa] shadow-[0_0_24px_rgba(0,255,170,0.18)]'
           : 'border-white/35'
@@ -153,7 +153,7 @@ export const PvpIntroOverlay: React.FC<PvpIntroOverlayProps> = ({
         initial={{ opacity: 0, y: -16 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-        className="mx-auto w-full max-w-2xl bg-[#05070B]/98 backdrop-blur-md border border-white/35 rounded-[4px] px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-xl"
+        className="mx-auto w-full max-w-2xl bg-[#05070B]/98 border border-white/35 rounded-[4px] px-3.5 sm:px-5 py-2.5 sm:py-3 shadow-xl"
       >
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
@@ -236,7 +236,7 @@ export const PvpIntroOverlay: React.FC<PvpIntroOverlayProps> = ({
 
         <div className="mt-2 text-center">
           <span className="inline-block bg-[#05070B]/98 border border-white/35 px-3 py-1 rounded-[2px] font-mono text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#FFFFFF]">
-            1:10 (70s) · 5 Racks + Half-Court Moneyball · Rival tally top-left
+            1:10 (70s) · 5 Racks + Half-Court Moneyball · No Shot Meter
           </span>
         </div>
       </div>

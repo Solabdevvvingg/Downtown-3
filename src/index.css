@@ -45,6 +45,19 @@ textarea {
   user-select: text;
 }
 
+button,
+[role="button"],
+a,
+select,
+input[type="range"] {
+  touch-action: manipulation;
+}
+
+.overflow-y-auto,
+.overflow-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

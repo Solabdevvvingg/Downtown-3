@@ -43,7 +43,9 @@ export function buildCameraBasis(cam: CameraRig, width: number, height: number):
 
   const isPortrait = width < height;
   const baseFocal = isPortrait
-    ? Math.min(width * 0.86, height * 0.5)
+    ? width >= 600
+      ? Math.min(width * 0.78, height * 0.46)
+      : Math.min(width * 0.86, height * 0.5)
     : Math.min(height * 0.58, width * 0.44);
   const focalPx = cam.focalLength * baseFocal;
 

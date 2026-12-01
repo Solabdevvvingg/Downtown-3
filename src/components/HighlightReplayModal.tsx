@@ -13,8 +13,9 @@ import {
 } from '../game/constants';
 import { getCourtThemeConfig } from '../game/courts';
 import { triggerRimHitHaptic, triggerSwishHaptic } from '../game/haptics';
-import { renderArena, RenderState } from '../game/renderer';
+import { renderArena, renderArenaHudOverlay, RenderState } from '../game/renderer';
 import { computeCinematicReplayCamera, sampleHighlightFrame } from '../game/replayCamera';
+import { ThreeCourtEngine } from '../game/three/courtScene';
 import {
   ActiveBall,
   BallSlotRecord,
@@ -68,6 +69,8 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
   highlight,
   onClose,
 }) => {
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
+  const threeEngineRef = useRef<ThreeCourtEngine | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(true);
   const [speedMode, setSpeedMode] = useState<SpeedMode>('CINEMATIC');
@@ -159,6 +162,48 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
     let rafId = 0;
     let lastNow = performance.now();
     let uiSyncAccum = 0;
+    let cachedCtx: CanvasRenderingContext2D | null = null;
+    let cachedW = 0;
+    let cachedH = 0;
+    let cachedDpr = 1;
+    let cachedMobileTouch = false;
+
+    const updateReplayMetrics = () => {
+      const target = canvasRef.current;
+      if (!target) return;
+      cachedW = target.clientWidth || 640;
+      cachedH = target.clientHeight || 360;
+      const coarse =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+      const hasTouch = (navigator.maxTouchPoints ?? 0) > 0;
+      cachedMobileTouch = cachedW < 900 || coarse || (hasTouch && window.innerWidth < 1366);
+      cachedDpr = Math.min(window.devicePixelRatio || 1, cachedMobileTouch ? 1.5 : 2);
+      const targetW = Math.max(1, Math.round(cachedW * cachedDpr));
+      const targetH = Math.max(1, Math.round(cachedH * cachedDpr));
+      if (target.width !== targetW || target.height !== targetH) {
+        target.width = targetW;
+        target.height = targetH;
+      }
+    };
+
+    updateReplayMetrics();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && canvasRef.current) {
+      ro = new ResizeObserver(updateReplayMetrics);
+      ro.observe(canvasRef.current);
+    }
+    window.addEventListener('resize', updateReplayMetrics, { passive: true });
+
+    let replayEngine: ThreeCourtEngine | null = null;
+    if (threeMountRef.current) {
+      try {
+        replayEngine = new ThreeCourtEngine(threeMountRef.current, cachedMobileTouch);
+        threeEngineRef.current = replayEngine;
+      } catch {
+        threeEngineRef.current = null;
+      }
+    }
 
     const triggerScoreVfx = (withAudio: boolean) => {
       const s = simRef.current;
@@ -346,15 +391,19 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
       let landingSquat = 0;
       if (isBeforeRelease) {
         const p = clamp((s.playTime + PRE_ROLL_SEC) / PRE_ROLL_SEC, 0, 1);
-        gatherAmount = Math.min(1, p / 0.85);
-        meterValue = p * 0.74;
+        gatherAmount = Math.min(1, p / 0.82);
+        meterValue = (0.18 + 0.82 * Math.pow(p, 0.9)) * 0.74;
         shooterZ = 0;
       } else {
-        const airProgress = clamp(sampleT / 0.52, 0, 1);
-        shooterZ = sampleT < 0.52 ? Math.sin(airProgress * Math.PI * 0.78 + 0.22 * Math.PI) * 1.12 : 0;
-        followThroughAmount = Math.max(0, 1 - sampleT / 0.82);
-        if (sampleT >= 0.52 && sampleT < 0.78) {
-          landingSquat = 0.78 * (1 - (sampleT - 0.52) / 0.26);
+        const airDuration = 0.56;
+        const airProgress = clamp(sampleT / airDuration, 0, 1);
+        shooterZ =
+          sampleT < airDuration
+            ? Math.sin(airProgress * Math.PI * 0.78 + 0.22 * Math.PI) * 1.22
+            : 0;
+        followThroughAmount = Math.max(0, 1 - sampleT / 0.84);
+        if (sampleT >= airDuration && sampleT < airDuration + 0.26) {
+          landingSquat = 0.78 * (1 - (sampleT - airDuration) / 0.26);
         }
       }
 
@@ -387,18 +436,21 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
 
       const canvas = canvasRef.current;
       if (canvas) {
-        const rect = canvas.getBoundingClientRect();
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const targetW = Math.max(1, Math.round(rect.width * dpr));
-        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        if (cachedW <= 0 || cachedH <= 0) {
+          updateReplayMetrics();
+        }
+        const targetW = Math.max(1, Math.round(cachedW * cachedDpr));
+        const targetH = Math.max(1, Math.round(cachedH * cachedDpr));
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
         }
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.save();
-          ctx.scale(dpr, dpr);
+        if (!cachedCtx) {
+          cachedCtx =
+            canvas.getContext('2d', { alpha: true, desynchronized: true }) ??
+            canvas.getContext('2d');
+        }
+        if (cachedCtx) {
           const renderState: RenderState = {
             mode: highlight.mode,
             phase: isBeforeRelease ? 'COUNTDOWN' : 'PLAYING',
@@ -447,9 +499,28 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
             ballSkin: highlight.ballSkin ?? 'classic_leather',
             sessionBestScore: highlight.pointsAwarded,
             sessionBestStreak: highlight.streakAtMake,
+            isMobilePerf: cachedMobileTouch,
           };
-          renderArena(ctx, rect.width, rect.height, renderState);
-          ctx.restore();
+          const activeEngine = threeEngineRef.current;
+          let rendered3d = false;
+          if (activeEngine && !activeEngine.isContextLost()) {
+            try {
+              const shakeOffset = activeEngine.render(cachedW, cachedH, cachedDpr, renderState);
+              cachedCtx.save();
+              cachedCtx.scale(cachedDpr, cachedDpr);
+              renderArenaHudOverlay(cachedCtx, cachedW, cachedH, renderState, shakeOffset);
+              cachedCtx.restore();
+              rendered3d = true;
+            } catch {
+              rendered3d = false;
+            }
+          }
+          if (!rendered3d) {
+            cachedCtx.save();
+            cachedCtx.scale(cachedDpr, cachedDpr);
+            renderArena(cachedCtx, cachedW, cachedH, renderState);
+            cachedCtx.restore();
+          }
         }
       }
 
@@ -469,7 +540,13 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', updateReplayMetrics);
+      threeEngineRef.current = null;
+      replayEngine?.dispose();
+    };
   }, [baseBallsRecord, headline.accent, highlight, maxPlayTime, totalSpan]);
 
   const handleScrub = (ev: React.ChangeEvent<HTMLInputElement>) => {
@@ -498,7 +575,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
 
   return (
     <div
-      className="absolute inset-0 z-30 flex items-center justify-center bg-[#0b0c10]/85 backdrop-blur-sm pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-[#0b0c10]/94 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto overscroll-contain"
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) onClose();
       }}
@@ -511,7 +588,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="highlight-replay-title"
-        className="w-full max-w-3xl max-h-[94dvh] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-4 sm:p-6 my-auto shadow-2xl"
+        className="w-full max-w-3xl max-h-[94dvh] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-4 sm:p-6 my-auto shadow-2xl"
       >
         {/* Top Broadcast Header */}
         <div className="flex items-start justify-between gap-4 border-b border-white/25 pb-3.5 mb-4">
@@ -546,7 +623,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Highlight Replay"
-            className="flex items-center justify-center w-10 h-10 rounded-[2px] bg-[#141824] border border-white/35 text-[#FFFFFF] hover:border-[#00ffaa] transition-colors cursor-pointer shrink-0"
+            className="flex items-center justify-center w-11 h-11 rounded-[2px] bg-[#141824] border border-white/35 text-[#FFFFFF] hover:border-[#00ffaa] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -554,7 +631,12 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
 
         {/* 3D Broadcast Replay Viewport */}
         <div className="relative w-full aspect-[16/10] sm:aspect-video rounded-[2px] overflow-hidden bg-[#05070B] border border-white/35 mb-3.5">
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          <div
+            ref={threeMountRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+          />
+          <canvas ref={canvasRef} className="relative z-[1] block w-full h-full" />
 
           {/* Subtle Top-Left Replay Mode Readout */}
           <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 text-[10px] font-mono font-bold tracking-wider text-[#FFFFFF] bg-[#05070B]/98 px-2.5 py-1 rounded-[2px] border border-white/35 shadow-lg">
@@ -568,7 +650,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
           {/* Lower-Third Shot Info Strip */}
           <div className="pointer-events-none absolute bottom-2.5 left-3 right-3 flex items-center justify-between gap-2 text-[11px] text-[#FFFFFF] bg-[#05070B]/98 px-3 py-1.5 rounded-[2px] border border-white/35 shadow-lg">
             <span className="font-bold truncate">
-              {highlight.shooterName} · Ball {highlight.ballIndex + 1}/{getRackBallCount(highlight.rackIndex)}
+              {highlight.rackLabel} · Ball {highlight.ballIndex + 1}/{getRackBallCount(highlight.rackIndex)}
             </span>
             <span className="font-mono font-semibold text-[#F8FAFC] tabular-nums shrink-0">
               {highlight.timingQuality} · {highlight.multiplier}× · Wind{' '}
@@ -603,7 +685,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsPlaying((p) => !p)}
-                className="min-h-[40px] px-3.5 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-mono text-xs font-bold uppercase flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-mono text-xs font-bold uppercase flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 <span>{isPlaying ? 'Pause' : 'Play'}</span>
@@ -611,7 +693,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
               <button
                 type="button"
                 onClick={() => resetPlayback(true)}
-                className="min-h-[40px] px-3 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                className="min-h-[44px] px-3 py-2 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>Restart</span>
@@ -630,7 +712,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => setSpeedMode(opt.id)}
-                  className={`px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase rounded-[2px] transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[38px] px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase rounded-[2px] transition-colors cursor-pointer whitespace-nowrap ${
                     speedMode === opt.id
                       ? 'bg-[#FFFFFF] text-[#05070B]'
                       : 'bg-[#1A1D26] text-[#FFFFFF] hover:bg-[#252A38]'

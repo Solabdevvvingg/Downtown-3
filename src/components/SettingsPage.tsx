@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Activity,
   ArrowLeft,
   Check,
+  Crosshair,
   Film,
   Flame,
   Gauge,
@@ -14,6 +16,7 @@ import {
   Pencil,
   RotateCcw,
   Settings,
+  Shirt,
   Sparkles,
   Trash2,
   TrendingUp,
@@ -29,6 +32,7 @@ import { BALL_SKINS, BallSkinConfig, getBallSkinConfig, getUnlockedBallSkinsCoun
 import { getCourtThemeConfig } from '../game/courts';
 import { formatFastBreakMs } from '../game/timeFormat';
 import {
+  AvatarCustomisation,
   BallSkinId,
   CameraMode,
   CareerStats,
@@ -36,6 +40,7 @@ import {
   HapticIntensity,
   UserProfile,
 } from '../game/types';
+import { ThreeBallPreview } from './three/ThreeBallPreview';
 
 interface SettingsPageProps {
   muted: boolean;
@@ -43,10 +48,13 @@ interface SettingsPageProps {
   shotSensitivity: number;
   hapticIntensity: HapticIntensity;
   cameraMode: CameraMode;
+  cameraShakeIntensity: number;
   shotTrajectoryEnabled: boolean;
+  shotMeterEnabled: boolean;
   instantReplayEnabled: boolean;
   courtTheme: CourtThemeId;
   ballSkin: BallSkinId;
+  avatarCustomisation: AvatarCustomisation;
   career: CareerStats;
   playerName: string;
   userProfile: UserProfile | null;
@@ -57,11 +65,14 @@ interface SettingsPageProps {
   onChangeShotSensitivity: (sensitivity: number) => void;
   onChangeHapticIntensity: (intensity: HapticIntensity) => void;
   onSetCameraMode: (mode: CameraMode) => void;
+  onChangeCameraShakeIntensity: (intensity: number) => void;
   onToggleShotTrajectory: () => void;
+  onToggleShotMeter: () => void;
   onToggleInstantReplay: () => void;
   onSelectBallSkin: (skin: BallSkinId) => void;
   onOpenEditUsername: () => void;
   onOpenCourtLocker: () => void;
+  onOpenCustomiseAvatar: () => void;
   onOpenAuth: () => void;
   onSignOut: () => void;
   onResetDefaults: () => void;
@@ -77,6 +88,8 @@ const HAPTIC_OPTIONS: { value: HapticIntensity; label: string; detail: string }[
 const CAMERA_OPTIONS: { value: CameraMode; label: string; detail: string }[] = [
   { value: 'FOLLOW', label: 'Follow-Cam', detail: 'Dynamic shooter follow' },
   { value: 'PRO_STATIC', label: 'Pro-Static', detail: 'Full rack locked in view' },
+  { value: 'CINEMATIC_WIDE', label: 'Cinematic Wide', detail: 'Broadcast half-court view' },
+  { value: 'HOOP_CLOSEUP', label: 'Hoop Close-up', detail: 'Tight rim & net angle' },
 ];
 
 const CONTROL_BINDINGS: { keys: string; action: string }[] = [
@@ -267,10 +280,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   shotSensitivity,
   hapticIntensity,
   cameraMode,
+  cameraShakeIntensity,
   shotTrajectoryEnabled,
+  shotMeterEnabled,
   instantReplayEnabled,
   courtTheme,
   ballSkin,
+  avatarCustomisation,
   career,
   playerName,
   userProfile,
@@ -281,11 +297,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onChangeShotSensitivity,
   onChangeHapticIntensity,
   onSetCameraMode,
+  onChangeCameraShakeIntensity,
   onToggleShotTrajectory,
+  onToggleShotMeter,
   onToggleInstantReplay,
   onSelectBallSkin,
   onOpenEditUsername,
   onOpenCourtLocker,
+  onOpenCustomiseAvatar,
   onOpenAuth,
   onSignOut,
   onResetDefaults,
@@ -300,6 +319,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const sensitivityDescriptor =
     sensitivityPct < 95 ? 'Slower fill' : sensitivityPct > 105 ? 'Faster fill' : 'Standard';
   const isDefaultSensitivity = Math.abs(shotSensitivity - 1.0) < 0.01;
+  const shakePct = Math.max(0, Math.min(150, Math.round(cameraShakeIntensity)));
+  const shakeDescriptor =
+    shakePct === 0
+      ? 'Disabled'
+      : shakePct < 75
+        ? 'Subtle'
+        : shakePct <= 115
+          ? 'Standard'
+          : 'Intense';
+  const isDefaultShake = shakePct === 100;
   const activeCourt = getCourtThemeConfig(courtTheme);
   const activeBallSkin = getBallSkinConfig(ballSkin);
   const unlockedBallSkinsCount = getUnlockedBallSkinsCount(career);
@@ -328,7 +357,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       className="fixed inset-0 z-20 flex flex-col bg-[#05070B] text-[#FFFFFF]"
     >
       {/* Sticky Settings Page Header */}
-      <header className="shrink-0 border-b border-white/25 bg-[#05070B]/98 backdrop-blur-md pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 sm:px-6 lg:px-8">
+      <header className="shrink-0 border-b border-white/25 bg-[#05070B]/98 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 px-4 sm:px-6 lg:px-8">
         <div className="max-w-4xl mx-auto flex items-center justify-between gap-4">
           <button
             type="button"
@@ -349,7 +378,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <button
             type="button"
             onClick={handleResetDefaultsClick}
-            className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border font-mono text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#00ffaa] ${
+            className={`min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-[2px] border font-mono text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#00ffaa] ${
               defaultsJustReset
                 ? 'bg-[#00ffaa] border-[#00ffaa] text-[#05070B]'
                 : 'bg-[#141824] border-white/35 text-[#FFFFFF] hover:border-[#00ffaa] hover:text-[#00ffaa]'
@@ -372,7 +401,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </header>
 
       {/* Scrollable Settings Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 lg:px-8 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 lg:px-8 py-6 pb-[max(2rem,env(safe-area-inset-bottom))]">
         <div className="max-w-4xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Section 1: Audio & Haptics */}
           <section className="bg-[#0A0D14] border border-white/30 rounded-[4px] p-5 flex flex-col">
@@ -395,7 +424,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       onClick={onToggleMute}
                       aria-pressed={effectiveVolume <= 0}
                       aria-label={effectiveVolume <= 0 ? 'Unmute audio' : 'Mute audio'}
-                      className="flex items-center justify-center w-9 h-9 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-[#FFFFFF] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[#00ffaa]"
+                      className="flex items-center justify-center w-11 h-11 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-[#FFFFFF] transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-[#00ffaa]"
                     >
                       {effectiveVolume <= 0 ? (
                         <VolumeX className="w-4 h-4 text-[#FEE2E2]" />
@@ -543,7 +572,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         onClick={() => onChangeShotSensitivity(1.0)}
                         aria-label="Reset shot sensitivity to 100%"
                         title="Reset to 100%"
-                        className="flex items-center justify-center w-8 h-8 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-[#F8FAFC] hover:text-[#FFFFFF] transition-colors cursor-pointer"
+                        className="flex items-center justify-center w-11 h-11 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-[#F8FAFC] hover:text-[#FFFFFF] transition-colors cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                       </button>
@@ -587,7 +616,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       Camera Angle
                     </span>
                     <span className="block font-mono text-[11px] text-[#F8FAFC] mt-0.5">
-                      Choose dynamic follow or locked rack view
+                      Choose follow, locked rack, cinematic wide, or hoop close-up
                     </span>
                   </div>
                 </div>
@@ -623,8 +652,109 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </div>
 
-              {/* Shot Trajectory & Instant Replay toggles */}
+              {/* Camera Shake Intensity */}
+              <div className="py-4">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center justify-center w-9 h-9 rounded-[2px] bg-[#05070B] border border-white/30 text-[#00ffaa] shrink-0">
+                      <Activity className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <label
+                        htmlFor="settings-shake-slider"
+                        className="block text-sm font-bold text-[#FFFFFF] leading-tight cursor-pointer"
+                      >
+                        Camera Shake Intensity
+                      </label>
+                      <span className="block font-mono text-[11px] text-[#F8FAFC] mt-0.5">
+                        {shakeDescriptor} · rim bounce &amp; swish camera recoil
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isDefaultShake && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeCameraShakeIntensity(100)}
+                        aria-label="Reset camera shake intensity to 100%"
+                        title="Reset to 100%"
+                        className="flex items-center justify-center w-11 h-11 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-[#F8FAFC] hover:text-[#FFFFFF] transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <span
+                      className={`font-mono text-xs font-bold px-2 py-0.5 rounded-[2px] border tabular-nums ${
+                        shakePct === 0
+                          ? 'bg-[#240A0E] border-[#FCA5A5]/70 text-[#FEE2E2]'
+                          : 'bg-[#04241B] border-[#00ffaa]/65 text-[#A7F3D0]'
+                      }`}
+                    >
+                      {shakePct === 0 ? 'OFF (0%)' : `${shakePct}%`}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3 pt-1">
+                  <span className="font-mono text-[11px] font-semibold text-[#F8FAFC] tabular-nums shrink-0">
+                    0%
+                  </span>
+                  <input
+                    id="settings-shake-slider"
+                    type="range"
+                    min={0}
+                    max={150}
+                    step={5}
+                    value={shakePct}
+                    onChange={(ev) => onChangeCameraShakeIntensity(Number(ev.target.value))}
+                    aria-label="Camera shake intensity"
+                    aria-valuetext={`${shakePct} percent (${shakeDescriptor})`}
+                    className="flex-1 h-2 rounded-full bg-white/25 accent-[#00ffaa] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00ffaa]"
+                  />
+                  <span className="font-mono text-[11px] font-semibold text-[#F8FAFC] tabular-nums shrink-0">
+                    150%
+                  </span>
+                </div>
+              </div>
+
+              {/* Shot Timing Meter, Trajectory & Instant Replay toggles */}
               <div className="pt-4 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={onToggleShotMeter}
+                  aria-pressed={shotMeterEnabled}
+                  className={`w-full min-h-[48px] flex items-center justify-between px-3.5 py-2.5 rounded-[2px] border text-left transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-[#00ffaa] ${
+                    shotMeterEnabled
+                      ? 'bg-[#05070B] border-[#00ffaa]'
+                      : 'bg-[#05070B] border-white/30 hover:border-white/55'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Crosshair
+                      className={`w-4 h-4 shrink-0 ${
+                        shotMeterEnabled ? 'text-[#00ffaa]' : 'text-[#F8FAFC]'
+                      }`}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs sm:text-sm font-bold text-[#FFFFFF] leading-tight">
+                        Shot Timing Meter
+                      </span>
+                      <span className="block font-mono text-[10px] text-[#F8FAFC] mt-0.5 truncate">
+                        Curved arc gauge (always OFF in PVP for added difficulty)
+                      </span>
+                    </span>
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] font-bold px-2.5 py-1 rounded-[2px] border shrink-0 ml-2 whitespace-nowrap ${
+                      shotMeterEnabled
+                        ? 'bg-[#04241B] border-[#00ffaa]/65 text-[#A7F3D0]'
+                        : 'bg-[#141824] border-white/30 text-[#FFFFFF]'
+                    }`}
+                  >
+                    {shotMeterEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   onClick={onToggleShotTrajectory}
@@ -730,6 +860,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </span>
               </div>
             </div>
+
+            <ThreeBallPreview ballSkin={ballSkin} />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               {BALL_SKINS.map((skin) => {
@@ -899,6 +1031,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] font-mono text-xs font-bold uppercase tracking-wider text-[#00ffaa] transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Change Court
+                </button>
+              </div>
+
+              {/* Shooter Kit & Accessories */}
+              <div className="py-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="flex items-center justify-center w-9 h-9 rounded-[2px] bg-[#05070B] border border-white/30 shrink-0"
+                    style={{ color: avatarCustomisation.accentColor }}
+                  >
+                    <Shirt className="w-4 h-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <span className="block text-sm font-bold text-[#FFFFFF] truncate">
+                      Shooter Kit &amp; Accessories
+                    </span>
+                    <span className="block font-mono text-[11px] text-[#F8FAFC] mt-0.5 truncate">
+                      Jersey #{avatarCustomisation.jerseyNumber} ·{' '}
+                      {[
+                        avatarCustomisation.headbandStyle !== 'NONE',
+                        avatarCustomisation.eyewear !== 'NONE',
+                        avatarCustomisation.shootingSleeve !== 'NONE',
+                        avatarCustomisation.wristbands !== 'NONE',
+                        avatarCustomisation.kneeSleeves !== 'NONE',
+                      ].filter(Boolean).length}
+                      /5 gear slots active
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenCustomiseAvatar}
+                  className="min-h-[44px] px-3.5 py-2 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] font-mono text-xs font-bold uppercase tracking-wider text-[#00ffaa] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Customise
                 </button>
               </div>
 

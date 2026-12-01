@@ -1,16 +1,18 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, OAuthProvider } from 'firebase/auth';
 import {
   arrayRemove,
   arrayUnion,
   collection,
   deleteDoc,
   doc,
+  Firestore,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   increment,
+  initializeFirestore,
   limit,
   onSnapshot,
   orderBy,
@@ -46,11 +48,31 @@ const runtimeFirebaseConfig = useSameOriginAuthProxy
   ? { ...firebaseConfig, authDomain: window.location.host }
   : firebaseConfig;
 
+function createFirestoreDb(): Firestore {
+  if (typeof window === 'undefined') {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
 export const app = initializeApp(runtimeFirebaseConfig);
 export const auth = getAuth(app);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = createFirestoreDb();
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const appleProvider = new OAuthProvider('apple.com');
+appleProvider.addScope('email');
+appleProvider.addScope('name');
 export const firebaseOAuthClientId: string =
   typeof (firebaseConfig as { oAuthClientId?: unknown }).oAuthClientId === 'string'
     ? (firebaseConfig as { oAuthClientId: string }).oAuthClientId
@@ -113,11 +135,23 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+      return;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes('the client is offline')) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          continue;
+        }
+        console.error('Please check your Firebase configuration.');
+      }
+      return;
     }
   }
 }
@@ -186,6 +220,7 @@ export function mergeCareerStats(local: CareerStats, remote: CareerStats): Caree
     bestFastBreakMs,
     bestFastBreakSplitsMs,
     fastBreakContests: Math.max(local.fastBreakContests, remote.fastBreakContests),
+    recentScores: local.recentScores?.length ? local.recentScores : (remote.recentScores ?? []),
   };
 }
 
@@ -1348,3 +1383,26 @@ export async function fetchGlobalRankings(
   }
 }
 
+export async function fetchRankingEntriesByUids(
+  uids: string[]
+): Promise<Record<string, GlobalRankingEntry>> {
+  const unique = Array.from(
+    new Set(uids.map((u) => u.trim()).filter((u) => u.length > 0))
+  ).slice(0, 20);
+  if (unique.length === 0) return {};
+
+  const out: Record<string, GlobalRankingEntry> = {};
+  await Promise.all(
+    unique.map(async (uid) => {
+      try {
+        const snap = await getDoc(doc(db, 'pvpGlobalRankings', uid));
+        if (snap.exists()) {
+          out[uid] = mapGlobalRankingDoc(snap.id, snap.data());
+        }
+      } catch {
+        // Gracefully skip individual ranking docs if offline or not yet created
+      }
+    })
+  );
+  return out;
+}

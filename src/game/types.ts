@@ -2,7 +2,30 @@ export type GamePhase = 'TITLE' | 'COUNTDOWN' | 'PLAYING' | 'PAUSED' | 'GAME_OVE
 
 export type GameMode = 'SOLO' | 'FAST_BREAK' | 'HEAT_CHECK' | 'PRACTICE' | 'PVP';
 
-export type CameraMode = 'FOLLOW' | 'PRO_STATIC';
+export type CameraMode = 'FOLLOW' | 'PRO_STATIC' | 'CINEMATIC_WIDE' | 'HOOP_CLOSEUP';
+
+export type AvatarHeadbandStyle = 'CLASSIC' | 'WIDE' | 'NONE';
+export type AvatarEyewearStyle = 'NONE' | 'VISOR' | 'GOGGLES';
+export type AvatarSleeveStyle = 'FULL' | 'FOREARM' | 'NONE';
+export type AvatarWristbandStyle = 'BOTH' | 'SHOOTING' | 'NONE';
+export type AvatarKneePadStyle = 'BOTH' | 'SINGLE' | 'NONE';
+
+export interface AvatarCustomisation {
+  headbandStyle: AvatarHeadbandStyle;
+  eyewear: AvatarEyewearStyle;
+  shootingSleeve: AvatarSleeveStyle;
+  wristbands: AvatarWristbandStyle;
+  kneeSleeves: AvatarKneePadStyle;
+  accentColor: string;
+  jerseyNumber: string;
+  jerseyName: string;
+}
+
+export interface ContestScoreEntry {
+  score: number;
+  mode: GameMode;
+  playedAt: number;
+}
 
 export type CourtThemeId =
   | 'wooden_gym'
@@ -33,6 +56,7 @@ export interface CareerStats {
   bestFastBreakMs: number;
   bestFastBreakSplitsMs: number[];
   fastBreakContests: number;
+  recentScores: ContestScoreEntry[];
 }
 
 export interface FastBreakSplit {
@@ -235,6 +259,7 @@ export interface ActiveBall {
   isMoney: boolean;
   multiplierAtRelease: number;
   streakAtRelease?: number;
+  staminaAtRelease?: number;
   difficultyLevelAtRelease?: number;
   timingQualityAtRelease?: TimingQuality;
   isBuzzerBeater: boolean;
@@ -344,6 +369,13 @@ export type ShooterAnimState =
   | 'LANDING'
   | 'PICKUP'
   | 'RUNNING';
+
+export type CelebrationPoseId =
+  | 'THREE_GOGGLES'
+  | 'ICE_IN_VEINS'
+  | 'FIST_PUMP'
+  | 'BOW_ARROW'
+  | 'FLEX_CROWN';
 
 export type FriendshipStatus = 'PENDING' | 'ACCEPTED';
 
@@ -545,6 +577,9 @@ export interface HudSnapshot {
   consecutivePerfectShots: number;
   secondWindCount: number;
   secondWindActive: boolean;
+  lowStaminaMakeStreak: number;
+  clutchRecoveryActive: boolean;
+  clutchRecoveryAmount: number;
   shotChart: ShotChartEntry[];
   staminaEfficiency: StaminaEfficiencyStats;
   courtTheme: CourtThemeId;
@@ -562,9 +597,12 @@ export interface HudSnapshot {
   instantReplayPoints: number;
   cameraMode: CameraMode;
   shotTrajectoryEnabled: boolean;
+  shotMeterEnabled: boolean;
   audioVolume: number;
   shotSensitivity: number;
   hapticIntensity: HapticIntensity;
+  cameraShakeIntensity: number;
+  avatarCustomisation: AvatarCustomisation;
 }
 
 export type HapticIntensity = 'LOW' | 'MEDIUM' | 'HIGH';

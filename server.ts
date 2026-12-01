@@ -30,6 +30,17 @@ function getSlotIndex(rackIndex: number, ballIndex: number): number {
   }
   return start + ballIndex;
 }
+
+function getStreakScoringBonus(streakAfterMake: number): number {
+  if (streakAfterMake < 2) return 0;
+  if (streakAfterMake === 2) return 1;
+  if (streakAfterMake <= 4) return 2;
+  if (streakAfterMake === 5) return 3;
+  if (streakAfterMake < 9) return 4;
+  if (streakAfterMake < 12) return 6;
+  return 8;
+}
+
 const MATCH_INVITE_TTL_MS = 45_000;
 
 type FriendPresence = 'ONLINE' | 'IN_MATCH' | 'QUEUED' | 'OFFLINE';
@@ -1115,9 +1126,11 @@ async function bootstrap() {
         player.attemptsCount += 1;
         if (made) {
           const basePts = slot.isMoney ? 2 : 1;
-          const pts = basePts * player.multiplier;
+          const nextStreak = player.streak + 1;
+          const streakBonusPts = getStreakScoringBonus(nextStreak);
+          const pts = basePts * player.multiplier + streakBonusPts;
           player.score += pts;
-          player.streak += 1;
+          player.streak = nextStreak;
           if (player.streak > player.bestStreak) player.bestStreak = player.streak;
           player.multiplier += 1;
           player.madeCount += 1;

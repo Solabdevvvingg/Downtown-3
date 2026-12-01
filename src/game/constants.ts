@@ -69,6 +69,16 @@ export function getDifficultyForStreak(streak: number): DifficultyTier {
   return chosen;
 }
 
+export function getStreakScoringBonus(streakAfterMake: number): number {
+  if (streakAfterMake < 2) return 0;
+  if (streakAfterMake === 2) return 1;
+  if (streakAfterMake <= 4) return 2;
+  if (streakAfterMake === 5) return 3;
+  if (streakAfterMake < 9) return 4;
+  if (streakAfterMake < 12) return 6;
+  return 8;
+}
+
 export const STAMINA_LOW_THRESHOLD = 45;
 export const STAMINA_EXHAUSTED_THRESHOLD = 20;
 
@@ -144,12 +154,12 @@ function buildShooterPovRack(
 }
 
 export const RACK_CONFIGS: RackConfig[] = [
-  buildShooterPovRack(0, 'Left Corner', 'L Corner', -22.2, 0.8, 5),
-  buildShooterPovRack(1, 'Left Wing', 'L Wing', -16.8, 16.8, 5),
-  buildShooterPovRack(2, 'Top of Key', 'Top Key', 0, 23.85, 5),
+  buildShooterPovRack(0, 'Left Corner', 'L Corner', -23.35, 0.8, 5),
+  buildShooterPovRack(1, 'Left Wing', 'L Wing', -17.75, 17.75, 5),
+  buildShooterPovRack(2, 'Top of Key', 'Top Key', 0, 25.1, 5),
   buildShooterPovRack(3, 'Half Court', 'Half Ct', 0, 40.5, 1),
-  buildShooterPovRack(4, 'Right Wing', 'R Wing', 16.8, 16.8, 5),
-  buildShooterPovRack(5, 'Right Corner', 'R Corner', 22.2, 0.8, 5),
+  buildShooterPovRack(4, 'Right Wing', 'R Wing', 17.75, 17.75, 5),
+  buildShooterPovRack(5, 'Right Corner', 'R Corner', 23.35, 0.8, 5),
 ];
 
 export const RACKS_COUNT = RACK_CONFIGS.length;
@@ -159,13 +169,13 @@ export function computeRackCameraRig(
   cameraMode: CameraMode,
   hoopOffset: Vec3 = { x: 0, y: 0, z: 0 }
 ): { pos: Vec3; target: Vec3; focalLength: number } {
-  if (cameraMode === 'PRO_STATIC') {
-    const dist = Math.hypot(rack.x, rack.y) || 1;
-    const ux = -rack.x / dist;
-    const uy = -rack.y / dist;
-    const rx = uy;
-    const ry = -ux;
+  const dist = Math.hypot(rack.x, rack.y) || 1;
+  const ux = -rack.x / dist;
+  const uy = -rack.y / dist;
+  const rx = uy;
+  const ry = -ux;
 
+  if (cameraMode === 'PRO_STATIC') {
     return {
       pos: {
         x: rack.x - ux * 13.0 + rx * 1.1,
@@ -178,6 +188,38 @@ export function computeRackCameraRig(
         z: 7.5 + hoopOffset.z * 0.65,
       },
       focalLength: 0.88,
+    };
+  }
+
+  if (cameraMode === 'CINEMATIC_WIDE') {
+    return {
+      pos: {
+        x: rack.x - ux * 16.5 - rx * 3.4,
+        y: rack.y - uy * 16.5 - ry * 3.4,
+        z: 11.4,
+      },
+      target: {
+        x: hoopOffset.x * 0.5,
+        y: 1.6 + hoopOffset.y * 0.5,
+        z: 6.4 + hoopOffset.z * 0.5,
+      },
+      focalLength: 0.78,
+    };
+  }
+
+  if (cameraMode === 'HOOP_CLOSEUP') {
+    return {
+      pos: {
+        x: rack.x - ux * 5.8 + rx * 2.1,
+        y: rack.y - uy * 5.8 + ry * 2.1,
+        z: 7.45,
+      },
+      target: {
+        x: hoopOffset.x * 0.85,
+        y: 0.4 + hoopOffset.y * 0.85,
+        z: 9.05 + hoopOffset.z * 0.85,
+      },
+      focalLength: 1.34,
     };
   }
 

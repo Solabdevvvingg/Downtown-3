@@ -1,8 +1,9 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Check, Lock, Volume2, X } from 'lucide-react';
-import { COURT_THEMES, CourtThemeConfig, getUnlockedCourtsCount } from '../game/courts';
+import { Check, Eye, Lock, Volume2, X } from 'lucide-react';
+import { COURT_THEMES, CourtThemeConfig, getCourtThemeConfig, getUnlockedCourtsCount } from '../game/courts';
 import { CareerStats, CourtThemeId } from '../game/types';
+import { ThreeCourtPreview } from './three/ThreeCourtPreview';
 
 interface CourtLockerModalProps {
   selectedCourt: CourtThemeId;
@@ -128,7 +129,10 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
   onPreviewChant,
   onClose,
 }) => {
+  const [previewCourt, setPreviewCourt] = useState<CourtThemeId>(selectedCourt);
   const unlockedCount = getUnlockedCourtsCount(career);
+  const previewConfig = getCourtThemeConfig(previewCourt);
+  const previewUnlocked = previewConfig.unlock.isUnlocked(career);
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -142,7 +146,7 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
 
   return (
     <div
-      className="absolute inset-0 z-30 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto"
+      className="absolute inset-0 z-30 flex items-center justify-center bg-[#05070B]/94 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto overscroll-contain"
       onClick={(ev) => {
         if (ev.target === ev.currentTarget) onClose();
       }}
@@ -155,7 +159,7 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="court-locker-title"
-        className="w-full max-w-3xl max-h-[92dvh] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 my-auto shadow-2xl"
+        className="w-full max-w-3xl max-h-[92dvh] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 my-auto shadow-2xl"
       >
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-white/25 pb-4 mb-5">
@@ -177,10 +181,29 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close Court Locker"
-            className="flex items-center justify-center w-10 h-10 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] hover:border-[#00ffaa] transition-colors cursor-pointer shrink-0"
+            className="flex items-center justify-center w-11 h-11 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] hover:border-[#00ffaa] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* Live 3D Arena Preview Stage */}
+        <div className="mb-5 bg-[#05070B] border border-white/25 rounded-[4px] p-3 sm:p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#00ffaa]">
+                Live 3D Stage
+              </span>
+              <span className="font-display text-base sm:text-lg font-extrabold uppercase tracking-tight text-[#FFFFFF] truncate">
+                {previewConfig.name}
+              </span>
+            </div>
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#CBD5E1]">
+              {previewConfig.vibeLabel} · {!previewUnlocked ? 'Locked Preview' : previewCourt === selectedCourt ? 'Equipped' : 'Unlocked'}
+            </span>
+          </div>
+
+          <ThreeCourtPreview courtTheme={previewCourt} locked={!previewUnlocked} />
         </div>
 
         {/* Court Cards Grid */}
@@ -188,15 +211,19 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
           {COURT_THEMES.map((theme) => {
             const unlocked = theme.unlock.isUnlocked(career);
             const active = selectedCourt === theme.id;
+            const previewing = previewCourt === theme.id;
             const progress = theme.unlock.getProgress(career);
 
             return (
               <div
                 key={theme.id}
+                onMouseEnter={() => setPreviewCourt(theme.id)}
                 className={`flex flex-col justify-between gap-3 rounded-[4px] p-4 border transition-colors ${
                   active
                     ? 'bg-[#121722] border-[#00ffaa]'
-                    : 'bg-[#05070B] border-white/25'
+                    : previewing
+                      ? 'bg-[#0F141E] border-white/55'
+                      : 'bg-[#05070B] border-white/25'
                 }`}
               >
                 <div className="space-y-3">
@@ -207,11 +234,25 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
                       <h3 className="font-display text-xl font-extrabold uppercase tracking-tight text-[#FFFFFF]">
                         {theme.name}
                       </h3>
-                      {active && (
-                        <span className="font-mono text-[10px] font-bold uppercase text-[#00ffaa] whitespace-nowrap">
-                          Equipped
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewCourt(theme.id)}
+                          className={`min-h-[30px] px-2 py-0.5 rounded-[2px] border font-mono text-[10px] font-bold uppercase inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            previewing
+                              ? 'bg-[#04241B] border-[#00ffaa]/70 text-[#A7F3D0]'
+                              : 'bg-[#141824] border-white/25 text-[#CBD5E1] hover:text-[#FFFFFF]'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>3D</span>
+                        </button>
+                        {active && (
+                          <span className="font-mono text-[10px] font-bold uppercase text-[#00ffaa] whitespace-nowrap">
+                            Equipped
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#F8FAFC] mt-1">
@@ -232,7 +273,10 @@ export const CourtLockerModal: React.FC<CourtLockerModalProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => onSelectCourt(theme.id)}
+                        onClick={() => {
+                          setPreviewCourt(theme.id);
+                          onSelectCourt(theme.id);
+                        }}
                         className={`flex-1 min-h-[42px] px-4 py-2 rounded-[2px] font-mono text-xs font-bold uppercase flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
                           active
                             ? 'bg-[#00ffaa] text-[#05070B]'

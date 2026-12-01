@@ -223,6 +223,7 @@ class SoundEngine {
   }
 
   private iosAudioPrimed = false;
+  private stateListenerAttached = false;
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
@@ -232,11 +233,29 @@ class SoundEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+        this.stateListenerAttached = false;
       }
     }
     if (this.ctx) {
+      if (!this.stateListenerAttached && typeof this.ctx.addEventListener === 'function') {
+        this.stateListenerAttached = true;
+        this.ctx.addEventListener('statechange', () => {
+          if (!this.ctx) return;
+          const state = this.ctx.state as string;
+          if ((state === 'suspended' || state === 'interrupted') && !document.hidden && !this.isMuted()) {
+            this.iosAudioPrimed = false;
+            this.ctx.resume().catch(() => {});
+          } else if (state === 'running') {
+            this.syncMasterGain();
+          }
+        });
+      }
+      const ctxState = this.ctx.state as string;
       // iOS Safari transitions AudioContext to 'suspended' or 'interrupted'
-      if (this.ctx.state !== 'running') {
+      if (ctxState !== 'running') {
+        if (ctxState === 'interrupted') {
+          this.iosAudioPrimed = false;
+        }
         this.ctx.resume().catch(() => {});
       }
       if (!this.iosAudioPrimed) {
@@ -257,12 +276,19 @@ class SoundEngine {
 
   public handleVisibilityChange(hidden: boolean): void {
     if (!this.ctx) return;
+    const state = this.ctx.state as string;
     if (hidden) {
-      if (this.ctx.state === 'running') {
+      if (state === 'running') {
         this.ctx.suspend().catch(() => {});
       }
-    } else if (!this.isMuted() && this.ctx.state !== 'running') {
-      this.ctx.resume().catch(() => {});
+    } else if (!this.isMuted()) {
+      if (state === 'interrupted') {
+        this.iosAudioPrimed = false;
+      }
+      if (state !== 'running') {
+        this.ctx.resume().catch(() => {});
+      }
+      this.unlock();
     }
   }
 
@@ -876,15 +902,23 @@ class SoundEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    const safeStreak = Math.max(0, streak);
+    const nyquistSafe = Math.min(18000, ctx.sampleRate * 0.42);
 
-    // Nylon net swish (filtered noise burst)
+    // Dynamic streak pitch shifting for the net swish itself (brighter, higher-pitched net snap as streak builds)
+    const netSemitoneShift = Math.min(safeStreak, 14) * 0.78;
+    const netPitchMult = Math.pow(2, netSemitoneShift / 12);
+
+    // Primary nylon net swish (filtered noise burst pitch-shifted by streak)
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(isPerfect ? 2600 : 2000, now);
-    filter.frequency.exponentialRampToValueAtTime(900, now + 0.22);
-    filter.Q.value = 1.2;
+    const netStartFreq = Math.min(nyquistSafe, (isPerfect ? 2450 : 1920) * netPitchMult);
+    const netEndFreq = Math.min(nyquistSafe * 0.8, 860 * Math.pow(netPitchMult, 0.88));
+    filter.frequency.setValueAtTime(netStartFreq, now);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(400, netEndFreq), now + 0.22);
+    filter.Q.value = 1.25 + Math.min(safeStreak, 12) * 0.08;
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.001, now);
@@ -895,9 +929,31 @@ class SoundEngine {
     src.start(now);
     src.stop(now + 0.26);
 
-    // Ascending streak chime / money ball harmonic
+    // Crisp harmonic nylon-whip resonance layer that rises noticeably with streak >= 2
+    if (safeStreak >= 2) {
+      const silkSrc = ctx.createBufferSource();
+      silkSrc.buffer = this.getNoiseBuffer(ctx);
+      const silkFilter = ctx.createBiquadFilter();
+      silkFilter.type = 'bandpass';
+      const silkStart = Math.min(nyquistSafe, 2950 * netPitchMult);
+      const silkEnd = Math.min(nyquistSafe * 0.85, 1450 * netPitchMult);
+      silkFilter.frequency.setValueAtTime(silkStart, now);
+      silkFilter.frequency.exponentialRampToValueAtTime(Math.max(600, silkEnd), now + 0.17);
+      silkFilter.Q.value = 3.1 + Math.min(safeStreak, 12) * 0.16;
+
+      const silkGain = ctx.createGain();
+      const silkPeak = Math.min(0.14, 0.045 + safeStreak * 0.009);
+      silkGain.gain.setValueAtTime(0.001, now);
+      silkGain.gain.linearRampToValueAtTime(silkPeak, now + 0.014);
+      silkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+      silkSrc.connect(silkFilter).connect(silkGain).connect(this.getOutputNode(ctx));
+      silkSrc.start(now, 0.04, 0.2);
+    }
+
+    // Ascending streak chime / money ball harmonic (full ~octave climb across long streaks)
     const baseFreq = isMoney ? 659.25 : 523.25;
-    const semitoneBoost = Math.min(streak, 10) * 0.5;
+    const semitoneBoost = Math.min(safeStreak, 14) * 0.85;
     const pitchMult = Math.pow(2, semitoneBoost / 12);
 
     const osc = ctx.createOscillator();
@@ -906,34 +962,52 @@ class SoundEngine {
     osc.frequency.setValueAtTime(baseFreq * pitchMult, now + 0.02);
     osc.frequency.exponentialRampToValueAtTime(baseFreq * pitchMult * 1.25, now + 0.16);
     oscGain.gain.setValueAtTime(0.001, now);
-    oscGain.gain.linearRampToValueAtTime(isMoney ? 0.14 : 0.09, now + 0.025);
+    oscGain.gain.linearRampToValueAtTime(isMoney ? 0.14 : 0.095, now + 0.025);
     oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     osc.connect(oscGain).connect(this.getOutputNode(ctx));
     osc.start(now + 0.01);
     osc.stop(now + 0.3);
 
-    if (isMoney) {
+    if (isMoney || safeStreak >= 3) {
       const osc2 = ctx.createOscillator();
       const gain2 = ctx.createGain();
       osc2.type = 'sine';
-      osc2.frequency.setValueAtTime(987.77 * pitchMult, now + 0.05);
-      gain2.gain.setValueAtTime(0.001, now + 0.05);
-      gain2.gain.linearRampToValueAtTime(0.1, now + 0.07);
-      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+      const harmBase = isMoney ? 987.77 : 783.99;
+      osc2.frequency.setValueAtTime(harmBase * pitchMult, now + 0.045);
+      gain2.gain.setValueAtTime(0.001, now + 0.045);
+      gain2.gain.linearRampToValueAtTime(isMoney ? 0.1 : Math.min(0.085, 0.035 + safeStreak * 0.005), now + 0.068);
+      gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
       osc2.connect(gain2).connect(this.getOutputNode(ctx));
-      osc2.start(now + 0.05);
-      osc2.stop(now + 0.35);
+      osc2.start(now + 0.045);
+      osc2.stop(now + 0.34);
     }
 
-    // Street Asphalt chain-net metallic shimmer on swishes
+    if (safeStreak >= 5) {
+      const sparkleOsc = ctx.createOscillator();
+      const sparkleGain = ctx.createGain();
+      sparkleOsc.type = 'sine';
+      sparkleOsc.frequency.setValueAtTime(Math.min(nyquistSafe, baseFreq * 2 * pitchMult), now + 0.06);
+      sparkleGain.gain.setValueAtTime(0.001, now + 0.06);
+      sparkleGain.gain.linearRampToValueAtTime(Math.min(0.07, 0.032 + (safeStreak - 5) * 0.005), now + 0.08);
+      sparkleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      sparkleOsc.connect(sparkleGain).connect(this.getOutputNode(ctx));
+      sparkleOsc.start(now + 0.06);
+      sparkleOsc.stop(now + 0.32);
+    }
+
+    // Street Asphalt chain-net metallic shimmer on swishes (also pitch-shifted by streak)
     if (this.courtTheme === 'street_asphalt') {
+      const chainPitchMult = Math.pow(netPitchMult, 0.65);
       [0.01, 0.055, 0.1].forEach((offset) => {
         const t0 = now + offset;
         const chainSrc = ctx.createBufferSource();
         chainSrc.buffer = this.getNoiseBuffer(ctx);
         const chainFilter = ctx.createBiquadFilter();
         chainFilter.type = 'bandpass';
-        chainFilter.frequency.setValueAtTime(3900 + Math.random() * 700, t0);
+        chainFilter.frequency.setValueAtTime(
+          Math.min(nyquistSafe, (3900 + Math.random() * 700) * chainPitchMult),
+          t0
+        );
         chainFilter.Q.value = 3.2;
 
         const chainGain = ctx.createGain();
@@ -1004,6 +1078,26 @@ class SoundEngine {
       osc.connect(gain).connect(this.getOutputNode(ctx));
       osc.start(now + i * 0.06);
       osc.stop(now + i * 0.06 + 0.24);
+    });
+  }
+
+  public playStaminaRestore(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, i) => {
+      const t0 = now + i * 0.045;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = i === notes.length - 1 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, t0);
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.linearRampToValueAtTime(i === notes.length - 1 ? 0.13 : 0.095, t0 + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+      osc.connect(gain).connect(this.getOutputNode(ctx));
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
     });
   }
 

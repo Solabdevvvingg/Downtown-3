@@ -240,7 +240,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm p-3 sm:p-5"
+      className="fixed inset-0 z-30 flex items-center justify-center bg-[#05070B]/94 p-3 sm:p-5 overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label="PVP Leagues"
@@ -271,7 +271,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                 onClick={() => void loadLeagues()}
                 disabled={loadingList}
                 title="Refresh leagues"
-                className="w-9 h-9 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer disabled:bg-[#1A202C] disabled:text-[#F1F5F9]"
+                className="w-11 h-11 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer disabled:bg-[#1A202C] disabled:text-[#F1F5F9]"
               >
                 <RefreshCw className={`w-4 h-4 ${loadingList ? 'animate-spin' : ''}`} />
               </button>
@@ -280,7 +280,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close Leagues Modal"
-              className="w-9 h-9 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer"
+              className="w-11 h-11 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 text-[#FFFFFF] flex items-center justify-center transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -309,7 +309,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
             </button>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
             {/* Navigation Tabs */}
             <div className="grid grid-cols-3 gap-1 p-1 bg-[#05070B] border border-white/30 rounded-[2px]">
               <button
@@ -318,7 +318,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                   setTab('MY');
                   setErrorMsg(null);
                 }}
-                className={`py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer ${
+                className={`min-h-[44px] py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer ${
                   tab === 'MY'
                     ? 'bg-[#FFFFFF] text-[#05070B]'
                     : 'text-[#F8FAFC] hover:text-[#FFFFFF] hover:bg-white/15'
@@ -332,7 +332,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                   setTab('DISCOVER');
                   setErrorMsg(null);
                 }}
-                className={`py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[44px] py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
                   tab === 'DISCOVER'
                     ? 'bg-[#00ffaa] text-[#05070B]'
                     : 'text-[#F8FAFC] hover:text-[#FFFFFF] hover:bg-white/15'
@@ -347,7 +347,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                   setTab('CREATE');
                   setErrorMsg(null);
                 }}
-                className={`py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                className={`min-h-[44px] py-2 px-3 rounded-[2px] font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
                   tab === 'CREATE'
                     ? 'bg-[#00ffaa] text-[#05070B]'
                     : 'text-[#F8FAFC] hover:text-[#FFFFFF] hover:bg-white/15'
@@ -498,7 +498,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                             <button
                               type="button"
                               onClick={() => void handleCopyCode(selectedLeague.code)}
-                              className="px-2.5 py-1.5 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 flex items-center gap-1.5 text-xs font-mono font-bold text-[#00ffaa] cursor-pointer shrink-0"
+                              className="min-h-[44px] px-3 py-1.5 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/30 flex items-center gap-1.5 text-xs font-mono font-bold text-[#00ffaa] cursor-pointer shrink-0"
                               title="Copy 6-character invite code"
                             >
                               {copiedCode === selectedLeague.code ? (
@@ -529,7 +529,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                                 Loading standings...
                               </div>
                             ) : (
-                              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                              <div className="space-y-1.5 max-h-56 overflow-y-auto overscroll-contain pr-1">
                                 {members.map((m, idx) => {
                                   const diff = m.pointsFor - m.pointsAgainst;
                                   const isMe = m.uid === userProfile.uid;
@@ -671,12 +671,12 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                       value={inviteCode}
                       onChange={(ev) => setInviteCode(ev.target.value.toUpperCase())}
                       placeholder="e.g. HOOP42"
-                      className="flex-1 px-3 py-2 rounded-[2px] bg-[#0B0F17] border border-white/40 font-mono text-sm uppercase tracking-widest text-[#FFFFFF] placeholder:text-[#E2E8F0] focus:outline-none focus:border-[#00ffaa]"
+                      className="flex-1 min-h-[44px] px-3 py-2 rounded-[2px] bg-[#0B0F17] border border-white/40 font-mono text-sm uppercase tracking-widest text-[#FFFFFF] placeholder:text-[#E2E8F0] focus:outline-none focus:border-[#00ffaa]"
                     />
                     <button
                       type="submit"
                       disabled={busyAction || inviteCode.trim().length < 6}
-                      className="px-4 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-xs font-extrabold uppercase cursor-pointer whitespace-nowrap"
+                      className="min-h-[44px] px-4 py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-xs font-extrabold uppercase cursor-pointer whitespace-nowrap"
                     >
                       {busyAction ? 'Joining...' : 'Join Code'}
                     </button>
@@ -744,7 +744,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                                   onSelectActiveLeague(league);
                                   setTab('MY');
                                 }}
-                                className="w-full py-2 rounded-[2px] bg-[#04241B] border border-[#00ffaa] text-[#A7F3D0] font-mono text-[11px] font-bold uppercase cursor-pointer"
+                                className="w-full min-h-[44px] py-2 rounded-[2px] bg-[#04241B] border border-[#00ffaa] text-[#A7F3D0] font-mono text-[11px] font-bold uppercase cursor-pointer"
                               >
                                 Member · View Standings
                               </button>
@@ -753,7 +753,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
                                 type="button"
                                 disabled={busyAction || isFull}
                                 onClick={() => void handleJoinPublic(league)}
-                                className="w-full py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-[11px] font-extrabold uppercase cursor-pointer"
+                                className="w-full min-h-[44px] py-2 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-mono text-[11px] font-extrabold uppercase cursor-pointer"
                               >
                                 {isFull ? 'League Full' : 'Join League'}
                               </button>

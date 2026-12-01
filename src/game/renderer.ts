@@ -12,9 +12,11 @@ import {
   RACK_CONFIGS,
   RIM_RADIUS,
   STAMINA_EXHAUSTED_THRESHOLD,
+  STAMINA_LOW_THRESHOLD,
 } from './constants';
 import { getBallSkinConfig } from './ballSkins';
 import { CourtThemeConfig, getCourtThemeConfig } from './courts';
+import { computeDribbleMotion, smoothstep01 } from './dribbleMotion';
 import {
   buildCameraBasis,
   CameraRig,
@@ -24,8 +26,10 @@ import {
 } from './projection';
 import {
   ActiveBall,
+  AvatarCustomisation,
   BallSkinId,
   BallSlotRecord,
+  CelebrationPoseId,
   CourtThemeId,
   DifficultyTier,
   Flashbulb,
@@ -93,6 +97,11 @@ export interface RenderState {
   sessionBestScore?: number;
   sessionBestStreak?: number;
   lastShotTrajectory?: ShotTrajectoryArc | null;
+  celebrationPose?: CelebrationPoseId | null;
+  celebrationProgress?: number;
+  celebrationStrength?: number;
+  avatarCustomisation?: AvatarCustomisation;
+  isMobilePerf?: boolean;
 }
 
 export function renderArena(
@@ -146,11 +155,14 @@ export function renderArena(
       ? Math.sin((state.crowdHypeTimer / state.crowdHypeDuration) * Math.PI)
       : 0;
 
-  // Dynamic arena lighting: smoothly dim stadium lights during final ~10 seconds (disabled in Heat Check)
-  const isClockActive = state.mode !== 'HEAT_CHECK';
+  // Dynamic arena lighting: smoothly dim stadium lights during final 10 seconds (timed modes only)
+  const isClockActive =
+    state.mode !== 'HEAT_CHECK' &&
+    state.mode !== 'PRACTICE' &&
+    state.mode !== 'FAST_BREAK';
   const rawClutch =
     isClockActive && (state.phase === 'PLAYING' || state.phase === 'PAUSED')
-      ? Math.max(0, Math.min(1, (10.5 - state.timeLeft) / 10.5))
+      ? Math.max(0, Math.min(1, (10.0 - state.timeLeft) / 10.0))
       : 0;
   const dimFactor = Math.pow(rawClutch, 0.85);
 
@@ -174,10 +186,7 @@ export function renderArena(
     state.streak,
     hypeBurst,
     theme,
-    state.sessionBestScore ?? 0,
-    state.sessionBestStreak ?? 0,
-    state.shooterName,
-    state.phase === 'TITLE' || state.phase === 'GAME_OVER'
+    Boolean(state.isMobilePerf)
   );
 
   if (dimFactor > 0.01) {
@@ -189,7 +198,7 @@ export function renderArena(
   const basis = buildCameraBasis(state.camera, width, height);
 
   // 3. Draw Court Surface & Markings
-  drawCourtFloor(ctx, basis, theme);
+  drawCourtFloor(ctx, basis, theme, Boolean(state.isMobilePerf));
 
   // In Heat Check mode, draw subtle court floor beacon under the relocated hoop for spatial clarity
   if (state.mode === 'HEAT_CHECK') {
@@ -254,7 +263,14 @@ export function renderArena(
     if (gp.visible) {
       drawables.push({
         depth: gp.depth + 0.05,
-        draw: () => drawOpponentGhost(ctx, basis, state.opponentGhost!, state.clockTime),
+        draw: () =>
+          drawOpponentGhost(
+            ctx,
+            basis,
+            state.opponentGhost!,
+            state.clockTime,
+            Boolean(state.isMobilePerf)
+          ),
       });
     }
   }
@@ -302,7 +318,16 @@ export function renderArena(
     if (cp.visible) {
       drawables.push({
         depth: hoopProj.visible ? Math.max(cp.depth, backboardDepth + 0.35) : cp.depth,
-        draw: () => drawBackgroundCallout(ctx, basis, width, height, state.hoopPos, c),
+        draw: () =>
+          drawBackgroundCallout(
+            ctx,
+            basis,
+            width,
+            height,
+            state.hoopPos,
+            c,
+            Boolean(state.isMobilePerf)
+          ),
       });
     }
   }
@@ -320,7 +345,8 @@ export function renderArena(
             ball,
             state.streak,
             state.clockTime,
-            state.ballSkin
+            state.ballSkin,
+            Boolean(state.isMobilePerf)
           ),
       });
     }
@@ -381,7 +407,85 @@ export function renderArena(
     basis,
     width,
     height,
-    state.callouts.filter((c) => !c.behindBackboard)
+    state.callouts.filter((c) => !c.behindBackboard),
+    Boolean(state.isMobilePerf)
+  );
+
+  ctx.restore();
+}
+
+export function renderArenaHudOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  state: RenderState,
+  shakeOffset?: { shakePxX: number; shakePxY: number }
+): void {
+  ctx.clearRect(0, 0, width, height);
+  ctx.save();
+
+  if (
+    shakeOffset &&
+    (Math.abs(shakeOffset.shakePxX) > 0.01 || Math.abs(shakeOffset.shakePxY) > 0.01)
+  ) {
+    ctx.translate(shakeOffset.shakePxX, shakeOffset.shakePxY);
+  }
+
+  const basis = buildCameraBasis(state.camera, width, height);
+  const exhaustion =
+    state.phase === 'PLAYING' && state.stamina < STAMINA_EXHAUSTED_THRESHOLD
+      ? Math.max(
+          0,
+          Math.min(1, (STAMINA_EXHAUSTED_THRESHOLD - state.stamina) / STAMINA_EXHAUSTED_THRESHOLD)
+        )
+      : 0;
+
+  // Backboard / Hoop score callouts
+  for (const c of state.callouts) {
+    if (!c.behindBackboard) continue;
+    drawBackgroundCallout(
+      ctx,
+      basis,
+      width,
+      height,
+      state.hoopPos,
+      c,
+      Boolean(state.isMobilePerf)
+    );
+  }
+
+  // Light peripheral exhaustion pulse on 2D layer (main court vignette renders underneath canvas)
+  if (exhaustion > 0.01) {
+    const pulse = 0.78 + 0.22 * Math.sin(state.clockTime * 5.2);
+    const edgeAlpha = (0.07 + exhaustion * 0.13) * pulse;
+    const exhVig = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.48,
+      Math.min(width, height) * 0.34,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.74
+    );
+    exhVig.addColorStop(0, 'rgba(18, 6, 10, 0)');
+    exhVig.addColorStop(0.72, `rgba(48, 10, 14, ${(edgeAlpha * 0.35).toFixed(3)})`);
+    exhVig.addColorStop(1, `rgba(127, 29, 29, ${edgeAlpha.toFixed(3)})`);
+    ctx.fillStyle = exhVig;
+    ctx.fillRect(-12, -12, width + 24, height + 24);
+  }
+
+  // Shot Timing Arc Meter
+  if (state.phase === 'PLAYING' && !state.hideShotMeter) {
+    drawShotMeter(ctx, basis, width, height, state);
+  }
+
+  // Foreground Callouts
+  drawCallouts(
+    ctx,
+    basis,
+    width,
+    height,
+    state.callouts.filter((c) => !c.behindBackboard),
+    Boolean(state.isMobilePerf)
   );
 
   ctx.restore();
@@ -408,9 +512,19 @@ function drawArenaSpotlights(
     { x0: width * 0.78, x1: width * 0.64 + sweep, w: width * 0.24, mult: sideScale, isSec: true },
   ];
   const baseAlpha = (streak >= 3 ? 0.095 : 0.06) + hypeBurst * 0.09;
+  const finalUrgent = timeLeft <= 5.0 ? Math.max(0, Math.min(1, (5.0 - timeLeft) / 5.0)) : 0;
+  const clutchR = Math.round(245 + (239 - 245) * finalUrgent);
+  const clutchG = Math.round(158 + (68 - 158) * finalUrgent);
+  const clutchB = Math.round(11 + (68 - 11) * finalUrgent);
   for (const b of beams) {
     const warmAlpha = baseAlpha * b.mult;
-    const rgb = b.isSec ? theme.palette.spotlightSecondary : theme.palette.spotlightPrimary;
+    const rawRgb = b.isSec ? theme.palette.spotlightSecondary : theme.palette.spotlightPrimary;
+    let rgb = rawRgb;
+    if (dimFactor > 0.02) {
+      const [br, bg, bb] = rawRgb.split(',').map((v) => Number(v.trim()));
+      const blend = b.isSec ? dimFactor * 0.65 : dimFactor * 0.9;
+      rgb = `${Math.round(br + (clutchR - br) * blend)}, ${Math.round(bg + (clutchG - bg) * blend)}, ${Math.round(bb + (clutchB - bb) * blend)}`;
+    }
     const grad = ctx.createLinearGradient(b.x0, 0, b.x1, height * 0.8);
     grad.addColorStop(
       0,
@@ -458,209 +572,32 @@ function drawArenaSpotlights(
   ctx.restore();
 }
 
-const bannerTextureCache = new Map<string, CanvasPattern | null>();
-
-function getArenaBannerPattern(
+function roundedRectPath(
   ctx: CanvasRenderingContext2D,
-  theme: CourtThemeConfig
-): CanvasPattern | null {
-  const cached = bannerTextureCache.get(theme.id);
-  if (cached !== undefined) return cached;
-  if (typeof document === 'undefined') return null;
-
-  const tile = document.createElement('canvas');
-  tile.width = 16;
-  tile.height = 16;
-  const tctx = tile.getContext('2d');
-  if (!tctx) {
-    bannerTextureCache.set(theme.id, null);
-    return null;
-  }
-
-  // Base dark banner surface
-  tctx.fillStyle = 'rgba(4, 6, 11, 0.97)';
-  tctx.fillRect(0, 0, 16, 16);
-
-  if (theme.palette.isOutdoorFence) {
-    // Diagonal vinyl weave texture for street blacktop fence banners
-    tctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
-    tctx.lineWidth = 1;
-    tctx.beginPath();
-    tctx.moveTo(0, 16);
-    tctx.lineTo(16, 0);
-    tctx.moveTo(-4, 4);
-    tctx.lineTo(4, -4);
-    tctx.moveTo(12, 20);
-    tctx.lineTo(20, 12);
-    tctx.stroke();
-  } else if (theme.palette.lineGlow) {
-    // LED pixel matrix + cyber scanline texture
-    tctx.fillStyle = `${theme.palette.accentHex}22`;
-    for (let y = 1; y < 16; y += 4) {
-      for (let x = 1; x < 16; x += 4) {
-        tctx.fillRect(x, y, 2, 2);
-      }
-    }
-    tctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
-    tctx.fillRect(0, 2, 16, 1);
-    tctx.fillRect(0, 10, 16, 1);
-  } else {
-    // Classic arena ribbon LED dot-matrix & vertical seam texture
-    tctx.fillStyle = 'rgba(255, 255, 255, 0.055)';
-    for (let y = 1; y < 16; y += 4) {
-      for (let x = 1; x < 16; x += 4) {
-        tctx.fillRect(x, y, 1.5, 1.5);
-      }
-    }
-    tctx.fillStyle = `${theme.palette.accentHex}18`;
-    tctx.fillRect(0, 0, 1, 16);
-  }
-
-  const pattern = ctx.createPattern(tile, 'repeat');
-  bannerTextureCache.set(theme.id, pattern);
-  return pattern;
-}
-
-function drawArenaCrowdBanners(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  standTop: number,
-  standBot: number,
-  clockTime: number,
-  streak: number,
-  hypeBurst: number,
-  theme: CourtThemeConfig,
-  sessionBestScore: number,
-  sessionBestStreak: number,
-  shooterName?: string
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
 ): void {
-  if (width < 260 || height < 180) return;
-
-  const isCompact = width < 560;
-  const standH = standBot - standTop;
-  const bannerH = Math.max(22, Math.min(38, Math.round(standH * 0.25)));
-  const bannerY = Math.round(standBot - bannerH - 3);
-  const sideMargin = isCompact ? 8 : Math.max(18, Math.round(width * 0.025));
-  const centerGap = isCompact ? Math.round(width * 0.26) : Math.max(180, Math.round(width * 0.28));
-  const panelW = Math.max(88, Math.floor((width - sideMargin * 2 - centerGap) * 0.5));
-  if (panelW < 84) return;
-
-  const leftX = sideMargin;
-  const rightX = width - sideMargin - panelW;
-  const pattern = getArenaBannerPattern(ctx, theme);
-  const pulse = 0.72 + 0.28 * Math.sin(clockTime * 3.1);
-  const cleanHandle = (shooterName || 'SHOOTER').trim().slice(0, 12).toUpperCase();
-
-  const drawPanel = (
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    label: string,
-    valueText: string,
-    accentColor: string,
-    alignRight: boolean,
-    highlightGlow: boolean
-  ) => {
-    ctx.save();
-
-    // Panel drop shadow into bleachers
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    ctx.beginPath();
-    ctx.roundRect(x, y + 2, w, h, 3);
-    ctx.fill();
-
-    // Textured LED / woven banner fill
-    ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 3);
-    ctx.fillStyle = pattern ?? 'rgba(4, 6, 11, 0.97)';
-    ctx.fill();
-
-    // Subtle glossy sweep along top edge
-    const sheen = ctx.createLinearGradient(x, y, x, y + h);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
-    sheen.addColorStop(0.5, 'rgba(255, 255, 255, 0)');
-    sheen.addColorStop(1, 'rgba(0, 0, 0, 0.35)');
-    ctx.fillStyle = sheen;
-    ctx.fill();
-
-    // Border & animated accent trim
-    ctx.strokeStyle = highlightGlow ? accentColor : 'rgba(255, 255, 255, 0.32)';
-    ctx.lineWidth = highlightGlow ? 1.5 : 1.15;
-    ctx.stroke();
-
-    // Accent power bar on outer side
-    const barW = 3;
-    const barX = alignRight ? x + w - barW : x;
-    ctx.fillStyle = accentColor;
-    ctx.globalAlpha = highlightGlow ? 1 : 0.85 * pulse;
-    ctx.fillRect(barX, y + 3, barW, h - 6);
-
-    // Corner grommets / rivets for tactile physical feel
-    ctx.globalAlpha = 0.65;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(x + 4, y + 3, 2, 2);
-    ctx.fillRect(x + w - 6, y + 3, 2, 2);
-
-    ctx.globalAlpha = 1;
-    const padX = isCompact ? 8 : 11;
-    const textX = alignRight ? x + w - padX : x + padX;
-    ctx.textAlign = alignRight ? 'right' : 'left';
-    ctx.textBaseline = 'middle';
-    ctx.lineJoin = 'round';
-
-    const labelSize = isCompact ? 7.5 : 9;
-    const valSize = isCompact ? 11.5 : 14;
-    ctx.font = `700 ${labelSize}px "JetBrains Mono", monospace`;
-    ctx.strokeStyle = '#030508';
-    ctx.lineWidth = 2.5;
-    ctx.strokeText(label, textX, y + h * 0.31, w - padX * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(label, textX, y + h * 0.31, w - padX * 2);
-
-    ctx.font = `800 ${valSize}px "JetBrains Mono", monospace`;
-    if (highlightGlow) {
-      ctx.shadowColor = accentColor;
-      ctx.shadowBlur = 8;
-    }
-    ctx.strokeStyle = '#030508';
-    ctx.lineWidth = 2.8;
-    ctx.strokeText(valueText, textX, y + h * 0.7, w - padX * 2);
-    ctx.fillStyle = accentColor;
-    ctx.fillText(valueText, textX, y + h * 0.7, w - padX * 2);
-
-    ctx.restore();
-  };
-
-  const scoreAccent = sessionBestScore > 0 ? '#00FFAA' : '#FFFFFF';
-  const streakHot = sessionBestStreak >= 3 || streak >= 3 || hypeBurst > 0.1;
-  const streakAccent = streakHot ? '#FEF08A' : '#FFFFFF';
-
-  drawPanel(
-    leftX,
-    bannerY,
-    panelW,
-    bannerH,
-    isCompact ? 'TOP SCORE' : `${cleanHandle} · TOP SCORE`,
-    `${sessionBestScore} PTS`,
-    scoreAccent,
-    false,
-    sessionBestScore > 0
-  );
-
-  drawPanel(
-    rightX,
-    bannerY,
-    panelW,
-    bannerH,
-    isCompact ? 'BEST STREAK' : 'SESSION BEST STREAK',
-    `${sessionBestStreak} ${sessionBestStreak === 1 ? 'MAKE' : 'STREAK'}`,
-    streakAccent,
-    true,
-    streakHot
-  );
+  const radius = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, radius);
+    return;
+  }
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
 }
+
+let crowdStaticLayerCache: { key: string; canvas: HTMLCanvasElement } | null = null;
 
 function drawArenaCrowd(
   ctx: CanvasRenderingContext2D,
@@ -671,59 +608,79 @@ function drawArenaCrowd(
   streak: number,
   hypeBurst: number,
   theme: CourtThemeConfig,
-  sessionBestScore: number,
-  sessionBestStreak: number,
-  shooterName?: string,
-  showCrowdBanners: boolean = false
+  isMobilePerf: boolean = false
 ): void {
   ctx.save();
   const standTop = height * 0.14;
   const standBot = height * 0.44;
   const standHeight = standBot - standTop;
-  ctx.fillStyle = theme.palette.standBg;
-  ctx.fillRect(0, standTop, width, standHeight);
+  const standPixelW = Math.max(1, Math.round(width));
+  const standPixelH = Math.max(1, Math.ceil(standHeight));
 
-  // Subtle park chain-link perimeter mesh behind the baseline on Street Asphalt
-  if (theme.palette.isOutdoorFence) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
-    ctx.lineWidth = 1;
-    const step = 22;
-    for (let x = -standHeight; x < width + standHeight; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, standTop);
-      ctx.lineTo(x + standHeight * 0.7, standBot);
-      ctx.stroke();
+  if (typeof document !== 'undefined' && standPixelW > 0 && standPixelH > 0) {
+    const staticKey = `${standPixelW}x${standPixelH}:${theme.id}`;
+    if (!crowdStaticLayerCache || crowdStaticLayerCache.key !== staticKey) {
+      const layer = document.createElement('canvas');
+      layer.width = standPixelW;
+      layer.height = standPixelH;
+      const lctx = layer.getContext('2d');
+      if (lctx) {
+        lctx.fillStyle = theme.palette.standBg;
+        lctx.fillRect(0, 0, standPixelW, standPixelH);
 
-      ctx.beginPath();
-      ctx.moveTo(x + standHeight * 0.7, standTop);
-      ctx.lineTo(x, standBot);
-      ctx.stroke();
+        if (theme.palette.isOutdoorFence) {
+          lctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
+          lctx.lineWidth = 1;
+          const step = 22;
+          lctx.beginPath();
+          for (let x = -standHeight; x < standPixelW + standHeight; x += step) {
+            lctx.moveTo(x, 0);
+            lctx.lineTo(x + standHeight * 0.7, standPixelH);
+            lctx.moveTo(x + standHeight * 0.7, 0);
+            lctx.lineTo(x, standPixelH);
+          }
+          lctx.stroke();
+        }
+        crowdStaticLayerCache = { key: staticKey, canvas: layer };
+      }
     }
-    ctx.restore();
+    if (crowdStaticLayerCache && crowdStaticLayerCache.key === staticKey) {
+      ctx.drawImage(crowdStaticLayerCache.canvas, 0, standTop);
+    } else {
+      ctx.fillStyle = theme.palette.standBg;
+      ctx.fillRect(0, standTop, width, standHeight);
+    }
+  } else {
+    ctx.fillStyle = theme.palette.standBg;
+    ctx.fillRect(0, standTop, width, standHeight);
   }
 
   // Tiered bleacher risers + subtle silhouetted spectators
-  const rows = 7;
+  const rows = isMobilePerf ? 5 : 7;
   const hype = Math.min(1.6, (streak >= 6 ? 1.0 : streak >= 3 ? 0.65 : 0.25) + hypeBurst * 0.9);
   const bobSpeed = streak >= 3 || hypeBurst > 0.1 ? 6.5 + hypeBurst * 3.5 : 2.2;
+
+  ctx.strokeStyle =
+    hypeBurst > 0.08
+      ? `rgba(245, 158, 11, ${0.035 + hypeBurst * 0.12})`
+      : theme.palette.standRowLine;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let row = 0; row < rows; row++) {
+    const y = standTop + (row / rows) * standHeight;
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+  }
+  ctx.stroke();
 
   for (let row = 0; row < rows; row++) {
     const rowFrac = row / rows;
     const y = standTop + rowFrac * standHeight;
 
-    ctx.strokeStyle =
-      hypeBurst > 0.08
-        ? `rgba(245, 158, 11, ${0.035 + hypeBurst * 0.12})`
-        : theme.palette.standRowLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-
-    const spacing = Math.max(16, Math.round(14 + row * 2.2));
-    const headR = Math.max(2.6, 2.8 + row * 0.35);
+    const spacing = isMobilePerf
+      ? Math.max(22, Math.round(20 + row * 3))
+      : Math.max(16, Math.round(14 + row * 2.2));
+    const headR = Math.max(2.6, 2.8 + row * (isMobilePerf ? 0.42 : 0.35));
     const shade = 18 + row * 2 + Math.round(hypeBurst * 10);
     ctx.fillStyle = `rgb(${shade}, ${shade + 6}, ${shade + 16})`;
 
@@ -787,30 +744,14 @@ function drawArenaCrowd(
     ctx.fill();
   }
 
-  // Personalized session banners shown outside active live gameplay
-  if (showCrowdBanners) {
-    drawArenaCrowdBanners(
-      ctx,
-      width,
-      height,
-      standTop,
-      standBot,
-      clockTime,
-      streak,
-      hypeBurst,
-      theme,
-      sessionBestScore,
-      sessionBestStreak,
-      shooterName
-    );
-  }
   ctx.restore();
 }
 
 function drawCourtFloor(
   ctx: CanvasRenderingContext2D,
   basis: ReturnType<typeof buildCameraBasis>,
-  theme: CourtThemeConfig
+  theme: CourtThemeConfig,
+  isMobilePerf = false
 ): void {
   const { palette } = theme;
   drawWorldPolygon(
@@ -867,7 +808,7 @@ function drawCourtFloor(
   );
 
   ctx.save();
-  if (palette.lineGlow) {
+  if (palette.lineGlow && !isMobilePerf) {
     ctx.shadowColor = palette.threeArcColor;
     ctx.shadowBlur = 10;
   }
@@ -1286,7 +1227,8 @@ function drawBallRack(
         0,
         false,
         state.ballSkin ?? 'classic_leather',
-        state.clockTime
+        state.clockTime,
+        Boolean(state.isMobilePerf)
       );
     }
   }
@@ -1303,7 +1245,8 @@ function drawBasketballSprite(
   heatGlow = 0,
   isRemote = false,
   ballSkin: BallSkinId = 'classic_leather',
-  clockTime = 0
+  clockTime = 0,
+  isMobilePerf = false
 ): void {
   if (r < 1.5) return;
   ctx.save();
@@ -1319,12 +1262,23 @@ function drawBasketballSprite(
     : Math.max(heatGlow, skinCfg.alwaysTrail ? 0.55 : 0);
 
   if (effectiveGlow > 0 && !isRemote) {
-    ctx.shadowColor = isMoney
+    const glowColor = isMoney
       ? '#F59E0B'
       : skinCfg.alwaysTrail
         ? skinCfg.palette.glowHex
         : '#F9631C';
-    ctx.shadowBlur = Math.min(20, r * 0.92 * effectiveGlow);
+    if (isMobilePerf) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.28, 0.2 * effectiveGlow);
+      ctx.fillStyle = glowColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r * 1.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      ctx.shadowColor = glowColor;
+      ctx.shadowBlur = Math.min(20, r * 0.92 * effectiveGlow);
+    }
   }
 
   const grad = ctx.createRadialGradient(cx - r * 0.32, cy - r * 0.32, r * 0.1, cx, cy, r);
@@ -1392,7 +1346,7 @@ function drawBasketballSprite(
     ctx.fill();
   }
 
-  if (!isRemote && skinCfg.palette.seamGlowColor) {
+  if (!isRemote && skinCfg.palette.seamGlowColor && !isMobilePerf) {
     ctx.shadowColor = skinCfg.palette.seamGlowColor;
     ctx.shadowBlur = Math.max(2, r * 0.32);
   } else {
@@ -1445,7 +1399,8 @@ function drawActiveBall(
   ball: ActiveBall,
   streak: number,
   clockTime = 0,
-  stateBallSkin: BallSkinId = 'classic_leather'
+  stateBallSkin: BallSkinId = 'classic_leather',
+  isMobilePerf = false
 ): void {
   const shadowP = projectPoint(basis, { x: ball.pos.x, y: ball.pos.y, z: 0.02 });
   if (shadowP.visible) {
@@ -1601,7 +1556,8 @@ function drawActiveBall(
       Math.max(streakGlow, skinGlowBoost),
       Boolean(ball.isRemote),
       activeSkin,
-      clockTime
+      clockTime,
+      isMobilePerf
     );
   }
 }
@@ -1761,9 +1717,9 @@ interface AthleteRenderParams {
   alpha: number;
   heldBall: { isMoney: boolean } | null;
   ballSkin?: BallSkinId;
+  avatarCustomisation?: AvatarCustomisation;
   isGhost?: boolean;
-  labelTag?: string;
-  labelAlpha?: number;
+  isMobilePerf?: boolean;
 }
 
 function solveTwoBoneLimb(
@@ -1879,9 +1835,9 @@ function drawAthleteModel(
     alpha,
     heldBall,
     ballSkin = 'classic_leather',
+    avatarCustomisation,
     isGhost = false,
-    labelTag,
-    labelAlpha = 1,
+    isMobilePerf = false,
   } = params;
 
   const sx = pos.x;
@@ -1899,56 +1855,22 @@ function drawAthleteModel(
     ? Math.max(0.28, Math.min(1, dribbleBlend ?? 1))
     : 0;
 
-  // Escalating streak-based dribbling pattern & tempo
-  const dribbleTier = streak >= 9 ? 3 : streak >= 6 ? 2 : streak >= 3 ? 1 : 0;
-  const dribbleHz =
-    dribbleTier === 3 ? 3.95 : dribbleTier === 2 ? 3.22 : dribbleTier === 1 ? 2.58 : 2.05;
-  const rawDribbleClock = clockTime * dribbleHz;
-  const dribbleMod =
-    dribbleTier === 2
-      ? Math.sin(rawDribbleClock * Math.PI) * 0.08
-      : dribbleTier === 3
-        ? Math.sin(rawDribbleClock * Math.PI * 0.5) * 0.06
-        : 0;
-  const dribblePhase = (((rawDribbleClock + dribbleMod) % 1) + 1) % 1;
-  const dNorm = Math.abs(dribblePhase * 2 - 1); // 0 at floor, 1 at hand
-  const dribblePowerCurve = dribbleTier >= 2 ? 0.6 : dribbleTier === 1 ? 0.65 : 0.7;
-  const dribbleBounce = isDribbling ? Math.pow(dNorm, dribblePowerCurve) : 1;
-
-  // Pattern geometry: right-side athletic pound (0) -> V-crossover (1) -> rapid in-and-out hesi (2) -> speed blur (3)
-  let dribbleLat = 0.96;
-  let dribbleFwd = 0.76;
-  let dribblePeakZ = 2.74;
-  if (isDribbling) {
-    if (dribbleTier === 0) {
-      dribbleLat = 0.94 + Math.sin(clockTime * dribbleHz * Math.PI) * 0.08;
-      dribbleFwd = 0.76 + (1 - dribbleBounce) * 0.08;
-      dribblePeakZ = 2.72;
-    } else if (dribbleTier === 1) {
-      const crossWave = Math.cos(clockTime * dribbleHz * 0.5 * Math.PI * 2);
-      dribbleLat = crossWave * 0.94;
-      dribbleFwd = 0.8 + (1 - Math.abs(crossWave)) * 0.24;
-      dribblePeakZ = 2.52;
-    } else if (dribbleTier === 2) {
-      dribbleLat =
-        Math.sin(clockTime * 5.2) * 0.72 + Math.cos(clockTime * 10.4) * 0.34;
-      dribbleFwd = 0.84 + Math.sin(clockTime * 6.8) * 0.18;
-      dribblePeakZ = 2.24;
-    } else if (dribbleTier === 3) {
-      dribbleLat = Math.sin(clockTime * 8.1) * 1.02;
-      dribbleFwd = 0.86 + Math.sin(clockTime * 16.2) * 0.22;
-      dribblePeakZ = 1.95;
-    }
-  }
-
-  const dribbleKneeBase =
-    dribbleTier === 3 ? 0.44 : dribbleTier === 2 ? 0.38 : dribbleTier === 1 ? 0.32 : 0.26;
-  const dribbleKneeDip = isDribbling
-    ? ((1 - dribbleBounce) * dribbleKneeBase + 0.12 + dribbleTier * 0.07) * dribbleWeight
-    : 0;
-  const dribbleWeightShift = isDribbling
-    ? Math.sin(clockTime * dribbleHz * Math.PI) * (0.1 + dribbleTier * 0.04) * dribbleWeight
-    : 0;
+  const dribbleMotion = computeDribbleMotion(clockTime, streak, isDribbling, dribbleWeight);
+  const dribbleTier = dribbleMotion.tier;
+  const dribblePhase = dribbleMotion.phase;
+  const dribbleBounce = dribbleMotion.bounce;
+  const dribbleLat = dribbleMotion.lat;
+  const dribbleFwd = dribbleMotion.fwd;
+  const dribblePeakZ = dribbleMotion.peakZ;
+  const dribbleStartSide = dribbleMotion.startSide;
+  const dribbleEndSide = dribbleMotion.endSide;
+  const dribbleLatVel = dribbleMotion.latVel;
+  const dribbleTweenAmt = dribbleMotion.tweenAmt;
+  const dribbleScissorDir = dribbleMotion.scissorDir;
+  const dribbleKneeDip = dribbleMotion.kneeDip;
+  const dribbleHipGroove = isDribbling ? dribbleMotion.hipGrooveZ : 0;
+  const dribbleFootRock = isDribbling ? dribbleMotion.footRock : 0;
+  const dribbleWeightShift = dribbleMotion.weightShift;
 
   const runMix = isMoving
     ? Math.max(0.18, Math.min(1, runBlend ?? 1))
@@ -1956,46 +1878,51 @@ function drawAthleteModel(
   const isSprinting = runMix > 0.04;
 
   const activePhase = isSprinting ? runPhase : 0;
+  // Contralateral sprint drive: +1 when Left leg strikes forward (Right leg pushes back)
+  const contraDrive = isSprinting ? Math.cos(activePhase - 0.12) : 0;
   const strideSin = isSprinting ? Math.sin(activePhase) : 0;
-  // Mid-stance compression (-1) -> toe-off flight peak (+1) aligned with asymmetric stance/swing phase
-  const strideFloat = isSprinting ? Math.cos(activePhase * 2 - 0.22) : 0;
-  const runBounce = isSprinting ? runMix * (0.14 + strideFloat * 0.34) : 0;
+  // Lowest hip height at mid-stance absorption (u ~ 0.18), highest at flight toe-off apex (u ~ 0.44)
+  const strideFloat = isSprinting ? Math.cos(activePhase * 2 + 0.6) : 0;
+  const runBounce = isSprinting ? runMix * (0.08 + strideFloat * 0.18) : 0;
 
-  // Shooting triple-threat dip -> upward triple-extension -> elevated set-point -> gooseneck release
+  // 4-phase jump shot: gather dip (0..0.24) -> leg drive & set-point lift (0.24..0.66) -> pre-release apex -> release/follow-through
   const clampedGather = Math.max(0, Math.min(1, gatherAmount));
   const gatherEase = clampedGather * clampedGather * (3 - 2 * clampedGather);
   const shotDipWave = isHoldingShot
-    ? Math.sin(Math.min(1, meterValue / 0.48) * Math.PI)
+    ? Math.sin(Math.min(1, meterValue / 0.46) * Math.PI)
     : 0;
   const shotRiseProgress = isHoldingShot
-    ? 1 - Math.pow(1 - Math.max(0, Math.min(1, (meterValue - 0.16) / 0.6)), 2.25)
+    ? 1 - Math.pow(1 - Math.max(0, Math.min(1, (meterValue - 0.18) / 0.56)), 2.15)
     : ft > 0
       ? 1
       : 0;
-  const landBounce = landingSquat > 0 ? Math.sin(Math.min(1, landingSquat) * Math.PI * 0.5) : 0;
+  const preJumpLift =
+    !isSprinting && sz <= 0.06 && isHoldingShot && meterValue > 0.6
+      ? Math.min(0.22, ((meterValue - 0.6) / 0.18) * 0.22)
+      : 0;
+  const landBounce =
+    landingSquat > 0 ? Math.sin(Math.min(1, landingSquat) * Math.PI * 0.5) : 0;
 
   const shootCrouch = isHoldingShot
-    ? Math.max(gatherEase * 0.28, shotDipWave * 0.78 * (1 - shotRiseProgress * 0.62))
-    : landBounce * 0.68 + ballPickupBlend * 0.32;
+    ? Math.max(gatherEase * 0.26, shotDipWave * 0.72 * (1 - shotRiseProgress * 0.68))
+    : landBounce * 0.66 + ballPickupBlend * 0.28;
   const crouch = isSprinting
-    ? (0.28 + Math.max(0, -strideFloat) * 0.08) * runMix + shootCrouch * (1 - runMix)
+    ? (0.24 + Math.max(0, -strideFloat) * 0.08) * runMix + shootCrouch * (1 - runMix)
     : Math.max(shootCrouch, dribbleKneeDip);
   const breath = isSprinting || sz > 0.1 || isDribbling ? 0 : Math.sin(clockTime * 2.8) * 0.04;
-  const jumpKick = sz > 0.08 ? Math.min(0.58, sz * 0.44) : 0;
+  const jumpKick = sz > 0.08 ? Math.min(0.56, sz * 0.42) : 0;
   const heelLift =
-    !isSprinting && sz <= 0.06 && isHoldingShot && meterValue > 0.3
-      ? Math.min(0.58, ((meterValue - 0.3) / 0.42) * 0.58)
+    !isSprinting && sz <= 0.06 && isHoldingShot && meterValue > 0.28
+      ? Math.min(0.54, ((meterValue - 0.28) / 0.36) * 0.54)
       : 0;
   const shootTorque = isHoldingShot
-    ? 0.16 + shotRiseProgress * 0.14
+    ? 0.14 + shotRiseProgress * 0.16
     : ft > 0
-      ? 0.26 * Math.min(1, ft * 1.9)
+      ? 0.24 * Math.min(1, ft * 1.85)
       : isDribbling
-        ? (dribbleTier >= 2
-            ? Math.sin(clockTime * (dribbleTier === 3 ? 8.1 : 5.2)) * 0.18
-            : dribbleTier === 1
-              ? dribbleLat * 0.14
-              : 0.1 + (1 - dribbleBounce) * 0.06) * dribbleWeight
+        ? (dribbleMotion.isCrossoverBeat || dribbleTier >= 1
+            ? dribbleLat * (0.16 + dribbleTweenAmt * 0.08)
+            : 0.11 + (1 - dribbleBounce) * 0.07) * dribbleWeight
         : 0;
 
   // Opponent Ghost aura intensity scales smoothly with streak (0 -> 1 across 0..9+)
@@ -2012,7 +1939,10 @@ function drawAthleteModel(
   // Ground shadow + streak floor ring / opponent growing floor aura
   const shadowP = projectPoint(basis, { x: sx, y: sy, z: 0.02 });
   if (shadowP.visible) {
-    const airFactor = Math.max(0.45, 1 - (sz + Math.max(0, runBounce) * 0.5) * 0.22);
+    const airFactor = Math.max(
+      0.45,
+      1 - (sz + preJumpLift + Math.max(0, runBounce) * 0.45) * 0.22
+    );
     const rad = shadowP.scale * 1.15 * airFactor;
     ctx.save();
     ctx.globalAlpha = isGhost ? Math.max(0.35, alpha) : alpha;
@@ -2071,12 +2001,12 @@ function drawAthleteModel(
   }
 
   // World joint positions with 2-bone biomechanical leg & arm IK
-  const hipSway = isSprinting ? -strideSin * 0.14 * runMix : dribbleWeightShift;
-  const bodyZ = sz + runBounce;
+  const hipSway = isSprinting ? -contraDrive * 0.1 * runMix : dribbleWeightShift;
+  const bodyZ = sz + preJumpLift + runBounce;
   const hipWorld: Vec3 = {
-    x: sx + rx * hipSway + fx * (crouch * 0.06 + runMix * 0.1 - jumpKick * 0.14),
-    y: sy + ry * hipSway + fy * (crouch * 0.06 + runMix * 0.1 - jumpKick * 0.14),
-    z: bodyZ + 3.22 - crouch * 0.6 + breath * 0.3 + heelLift * 0.68,
+    x: sx + rx * hipSway + fx * (crouch * 0.06 + runMix * 0.08 - jumpKick * 0.14),
+    y: sy + ry * hipSway + fy * (crouch * 0.06 + runMix * 0.08 - jumpKick * 0.14),
+    z: bodyZ + 3.22 - crouch * 0.58 + dribbleHipGroove + breath * 0.3 + heelLift * 0.68,
   };
   const hip = projectPoint(basis, hipWorld);
 
@@ -2090,39 +2020,50 @@ function drawAthleteModel(
       z: hipWorld.z - 0.05,
     };
     const kneePole: Vec3 = {
-      x: fx + rx * (0.18 * sideSign),
-      y: fy + ry * (0.18 * sideSign),
-      z: isSprinting ? 0.5 * runMix + 0.2 * (1 - runMix) : 0.24,
+      x: fx + rx * ((isSprinting ? 0.18 : 0.18 + dribbleTweenAmt * 0.22) * sideSign),
+      y: fy + ry * ((isSprinting ? 0.18 : 0.18 + dribbleTweenAmt * 0.22) * sideSign),
+      z: isSprinting ? 0.52 * runMix + 0.22 * (1 - runMix) : 0.26 + dribbleTweenAmt * 0.08,
     };
 
     if (!isSprinting) {
       const shooterStagger =
-        isHoldingShot || ft > 0 ? (sideSign > 0 ? 0.18 : -0.08) : 0;
-      const dribbleStanceLat = isDribbling ? 0.08 * dribbleWeight : 0;
-      const dribbleFootShift = isDribbling
-        ? Math.sin(clockTime * dribbleHz * Math.PI + (sideSign > 0 ? 0 : Math.PI)) *
-          0.08 *
-          dribbleWeight
-        : 0;
+        isHoldingShot || ft > 0 ? (sideSign > 0 ? 0.2 : -0.09) : 0;
+      const dribbleStanceLat = isDribbling ? (0.11 + dribbleTweenAmt * 0.22) * dribbleWeight : 0;
+      const dribbleFootShift = isDribbling ? dribbleWeightShift * 0.34 * sideSign : 0;
+      const tweenScissorTarget = sideSign * dribbleScissorDir * 0.5 - 0.13 * dribbleTweenAmt;
+      const baseLead = idleLead * (1 - dribbleTweenAmt) + tweenScissorTarget * dribbleTweenAmt;
       const sideLead =
-        idleLead +
+        baseLead +
         shooterStagger +
         dribbleFootShift +
-        jumpKick * (sideSign > 0 ? 1.04 : 0.74);
+        jumpKick * (sideSign > 0 ? 1.06 : 0.72);
+      const rockBias = isDribbling
+        ? dribbleFootRock * sideSign * (0.045 + dribbleTweenAmt * 0.05) * dribbleWeight
+        : 0;
+      const heelRockLift = Math.max(0, rockBias);
+      const toeRockLift = Math.max(0, -rockBias) * 0.65;
       const ankleTarget: Vec3 = {
         x: sx + rx * ((0.48 + dribbleStanceLat) * sideSign) + fx * sideLead,
         y: sy + ry * ((0.48 + dribbleStanceLat) * sideSign) + fy * sideLead,
         z: Math.max(
           0.22,
-          sz + 0.24 + heelLift * (sideSign > 0 ? 0.94 : 0.78) - sz * 0.15
+          sz +
+            preJumpLift * 0.85 +
+            0.24 +
+            heelRockLift +
+            heelLift * (sideSign > 0 ? 0.94 : 0.78) -
+            sz * 0.14
         ),
       };
       const solved = solveTwoBoneLimb(hipSocket, ankleTarget, THIGH_LEN, SHIN_LEN, kneePole);
-      const toeDrop = sz > 0.1 ? Math.min(0.28, sz * 0.26) : 0;
+      const toeDrop = sz > 0.1 ? Math.min(0.3, sz * 0.28) : 0;
       const toeWorld: Vec3 = {
         x: solved.end.x + fx * 0.52,
         y: solved.end.y + fy * 0.52,
-        z: Math.max(0.04, solved.end.z - 0.18 - heelLift * 0.8 - toeDrop),
+        z: Math.max(
+          0.04,
+          solved.end.z - 0.18 - heelRockLift * 0.7 + toeRockLift - heelLift * 0.78 - toeDrop
+        ),
       };
       return { kneeWorld: solved.mid, ankleWorld: solved.end, toeWorld };
     }
@@ -2137,17 +2078,15 @@ function drawAthleteModel(
 
     if (u < 0.4) {
       const st = u / 0.4; // 0 (front strike) -> 1 (rear toe-off)
-      footFwd = 1.68 - st * 3.32;
+      footFwd = 1.48 - st * 3.04;
       if (st < 0.15) {
-        // Crisp strike into flat plant
         const strike = 1 - st / 0.15;
-        ankleZ = 0.24 + strike * 0.12;
-        toeOffsetZ = -0.18 + strike * 0.2;
-      } else if (st > 0.58) {
-        // Explosive toe-off roll: heel rises while toe drives off hardwood
-        const push = (st - 0.58) / 0.42;
-        ankleZ = 0.24 + push * 0.52;
-        toeOffsetZ = -0.19 - push * 0.3;
+        ankleZ = 0.24 + strike * 0.1;
+        toeOffsetZ = -0.18 + strike * 0.18;
+      } else if (st > 0.56) {
+        const push = (st - 0.56) / 0.44;
+        ankleZ = 0.24 + push * 0.48;
+        toeOffsetZ = -0.19 - push * 0.28;
         toeOffsetFwd = 0.52 - push * 0.18;
       } else {
         ankleZ = 0.24;
@@ -2155,29 +2094,29 @@ function drawAthleteModel(
       }
     } else {
       const sw = (u - 0.4) / 0.6; // 0 (toe-off) -> 1 (next strike)
-      if (sw < 0.35) {
-        // Early recovery: rapid heel tuck behind hips
-        const k = sw / 0.35;
+      if (sw < 0.34) {
+        // Early recovery: crisp heel tuck behind hips
+        const k = sw / 0.34;
         const smoothK = k * k * (3 - 2 * k);
-        footFwd = -1.64 + smoothK * 0.72;
-        ankleZ = 0.74 + Math.sin(k * Math.PI * 0.5) * 1.24;
-        toeOffsetZ = -0.4;
-        toeOffsetFwd = 0.34;
+        footFwd = -1.56 + smoothK * 0.68;
+        ankleZ = 0.72 + Math.sin(k * Math.PI * 0.5) * 1.16;
+        toeOffsetZ = -0.38;
+        toeOffsetFwd = 0.36;
       } else if (sw < 0.78) {
         // Mid-swing: high knee drive & shin cycling forward cleanly
-        const m = (sw - 0.35) / 0.43;
+        const m = (sw - 0.34) / 0.44;
         const smoothM = m * m * (3 - 2 * m);
-        footFwd = -0.92 + smoothM * 1.84;
-        ankleZ = 1.98 - smoothM * 0.86;
-        toeOffsetZ = -0.22 + smoothM * 0.16;
-        toeOffsetFwd = 0.48;
+        footFwd = -0.88 + smoothM * 1.76;
+        ankleZ = 1.88 - smoothM * 0.84;
+        toeOffsetZ = -0.18 + smoothM * 0.16;
+        toeOffsetFwd = 0.5;
       } else {
-        // Terminal swing: shin extends forward into active front strike
+        // Terminal swing: dorsiflexed foot descends into active front midfoot strike
         const t = (sw - 0.78) / 0.22;
         const smoothT = 1 - Math.pow(1 - t, 2);
-        footFwd = 0.92 + smoothT * 0.76;
-        ankleZ = 1.12 - smoothT * 0.76;
-        toeOffsetZ = -0.06 + smoothT * 0.06;
+        footFwd = 0.88 + smoothT * 0.6;
+        ankleZ = 1.04 - smoothT * 0.7;
+        toeOffsetZ = -0.02 + smoothT * 0.02;
         toeOffsetFwd = 0.52;
       }
     }
@@ -2185,8 +2124,8 @@ function drawAthleteModel(
     const blendedFwd = footFwd * runMix + idleLead * (1 - runMix);
     const blendedAnkleZ = sz + ankleZ * runMix + 0.24 * (1 - runMix);
     const ankleTarget: Vec3 = {
-      x: sx + rx * ((0.38 - 0.06 * runMix) * sideSign + hipSway * 0.5) + fx * blendedFwd,
-      y: sy + ry * ((0.38 - 0.06 * runMix) * sideSign + hipSway * 0.5) + fy * blendedFwd,
+      x: sx + rx * ((0.36 - 0.06 * runMix) * sideSign + hipSway * 0.45) + fx * blendedFwd,
+      y: sy + ry * ((0.36 - 0.06 * runMix) * sideSign + hipSway * 0.45) + fy * blendedFwd,
       z: blendedAnkleZ,
     };
 
@@ -2210,22 +2149,33 @@ function drawAthleteModel(
   const toeR = projectPoint(basis, legR.toeWorld);
 
   const torsoLean = isSprinting
-    ? (0.96 + Math.max(0, strideFloat) * 0.14) * runMix + crouch * 0.24 * (1 - runMix)
+    ? (0.74 + Math.max(0, strideFloat) * 0.1) * runMix + crouch * 0.22 * (1 - runMix)
     : isDribbling
-      ? (0.28 + (1 - dribbleBounce) * 0.1) * dribbleWeight + crouch * 0.14
-      : crouch * 0.25 - ft * 0.18 - Math.min(0.16, sz * 0.14);
+      ? (0.28 + (1 - dribbleBounce) * 0.12 + dribbleTweenAmt * 0.34) * dribbleWeight +
+        crouch * 0.16
+      : crouch * 0.24 - ft * 0.18 - Math.min(0.16, sz * 0.14);
   const torsoTwist = isSprinting
-    ? Math.sin(activePhase + 0.15) * 0.42 * runMix + shootTorque * (1 - runMix)
+    ? -contraDrive * 0.34 * runMix + shootTorque * (1 - runMix)
     : shootTorque;
-  const shoulderRollZ = isSprinting ? Math.sin(activePhase) * 0.14 * runMix : 0;
+  const shoulderRollZ = isSprinting
+    ? -contraDrive * 0.11 * runMix
+    : isDribbling
+      ? (-dribbleLat * 0.1 * (1 - dribbleBounce * 0.35) + dribbleFootRock * 0.03) * dribbleWeight
+      : 0;
   const shoulderZ =
-    bodyZ + 5.18 - crouch * 0.66 + breath + heelLift * 0.74 + (isSprinting ? -0.12 * runMix : 0);
+    bodyZ +
+    5.18 -
+    crouch * 0.64 +
+    dribbleHipGroove * 1.05 +
+    breath +
+    heelLift * 0.74 +
+    (isSprinting ? -0.1 * runMix : 0);
   const shoulderCenterWorld: Vec3 = {
     x: sx + rx * (hipSway * 0.45) + fx * torsoLean,
     y: sy + ry * (hipSway * 0.45) + fy * torsoLean,
     z: shoulderZ,
   };
-  const releaseShoulderLift = ft > 0 ? Math.min(1, ft * 2.15) * 0.26 : 0;
+  const releaseShoulderLift = ft > 0 ? Math.min(1, ft * 2.15) * 0.28 : 0;
   const shoulderRWorld: Vec3 = {
     x: sx + rx * (0.72 + hipSway * 0.45) + fx * (torsoLean + torsoTwist),
     y: sy + ry * (0.72 + hipSway * 0.45) + fy * (torsoLean + torsoTwist),
@@ -2240,18 +2190,20 @@ function drawAthleteModel(
   const shoulderCenter = projectPoint(basis, shoulderCenterWorld);
   const shoulderL = projectPoint(basis, shoulderLWorld);
   const shoulderR = projectPoint(basis, shoulderRWorld);
-  const dribbleHeadBob = isDribbling ? (dribbleBounce - 0.5) * 0.11 * dribbleWeight : 0;
+  const dribbleHeadBob = isDribbling
+    ? (dribbleBounce - 0.5) * 0.08 * dribbleWeight + dribbleHipGroove * 0.85
+    : 0;
   const head = projectPoint(basis, {
-    x: sx + rx * (hipSway * 0.22) + fx * (torsoLean + 0.24 * runMix + 0.1 * (1 - runMix)),
-    y: sy + ry * (hipSway * 0.22) + fy * (torsoLean + 0.24 * runMix + 0.1 * (1 - runMix)),
+    x: sx + rx * (hipSway * 0.22) + fx * (torsoLean + 0.28 * runMix + 0.08 * (1 - runMix)),
+    y: sy + ry * (hipSway * 0.22) + fy * (torsoLean + 0.28 * runMix + 0.08 * (1 - runMix)),
     z:
       bodyZ +
       6.12 -
-      crouch * 0.64 +
+      crouch * 0.62 +
       breath * 1.1 +
       dribbleHeadBob +
       heelLift * 0.76 -
-      (isSprinting ? strideFloat * 0.06 * runMix : 0),
+      (isSprinting ? strideFloat * 0.05 * runMix : 0),
   });
 
   const UPPER_ARM_LEN = 1.24;
@@ -2265,9 +2217,9 @@ function drawAthleteModel(
   let elbowLWorld: Vec3;
 
   if (isSprinting) {
-    // Athletic ~90-degree bent-arm cheek-to-hip sprint pump with 2-bone arm IK
-    const armDriveR = Math.sin(activePhase + 0.18); // right arm swings forward as left leg drives
-    const armDriveL = -armDriveR;
+    // True contralateral ~90-degree bent-arm cheek-to-hip sprint pump with 2-bone arm IK
+    const armDriveR = contraDrive; // right arm swings forward as left leg drives forward
+    const armDriveL = -contraDrive;
 
     const buildSprintArm = (
       shoulderPos: Vec3,
@@ -2279,15 +2231,14 @@ function drawAthleteModel(
       const wristTarget: Vec3 = {
         x:
           shoulderPos.x -
-          rx * sideSign * (0.08 + fwdSwing * 0.26) +
-          fx * (0.48 + fwdSwing * 0.72 - backSwing * 0.56) * runMix,
+          rx * sideSign * (0.06 + fwdSwing * 0.24) +
+          fx * (0.46 + fwdSwing * 0.76 - backSwing * 0.58) * runMix,
         y:
           shoulderPos.y -
-          ry * sideSign * (0.08 + fwdSwing * 0.26) +
-          fy * (0.48 + fwdSwing * 0.72 - backSwing * 0.56) * runMix,
-        z: shoulderPos.z - 0.42 + fwdSwing * 0.96 - backSwing * 0.34,
+          ry * sideSign * (0.06 + fwdSwing * 0.24) +
+          fy * (0.46 + fwdSwing * 0.76 - backSwing * 0.58) * runMix,
+        z: shoulderPos.z - 0.4 + fwdSwing * 0.98 - backSwing * 0.36,
       };
-      // Elbow pole always bends backward & downward behind torso
       const armPole: Vec3 = {
         x: -fx * 0.85 + rx * sideSign * 0.28,
         y: -fy * 0.85 + ry * sideSign * 0.28,
@@ -2317,144 +2268,184 @@ function drawAthleteModel(
     wristLWorld = armL.wrist;
     handLWorld = armL.hand;
   } else if (isDribbling) {
-    // Streak-reactive 2-bone IK dribbling kinematics + rack ball-pickup reach
-    const handPush = Math.max(0.18, dribbleBounce);
-    const palmDrop = (1 - handPush) * (0.85 + dribbleTier * 0.12);
-    const activeRight = dribbleLat >= 0;
-    const pickupDip = ballPickupBlend * 0.46;
-    const ballTopZ =
-      sz +
-      (3.96 - dribbleTier * 0.16) -
-      palmDrop -
-      crouch * 0.45 -
-      pickupDip +
-      breath;
-    const ballTrackX = sx + rx * dribbleLat * 0.96 + fx * (dribbleFwd - 0.06);
-    const ballTrackY = sy + ry * dribbleLat * 0.96 + fy * (dribbleFwd - 0.06);
+    // Fluid ball-coupled 2-bone IK dribbling with continuous crossover/tween-cross hand transitions
+    const ballZ = BALL_RADIUS + dribbleBounce * dribblePeakZ;
+    const contactBlend = Math.pow(dribbleBounce, 1.15);
+    const waitPalmZ = sz + 3.05 - crouch * 0.44 - dribbleTweenAmt * 0.2 + breath;
+    const ballTopPalmZ = ballZ + BALL_RADIUS * 0.96;
+    const activePalmZ = waitPalmZ * (1 - contactBlend) + ballTopPalmZ * contactBlend;
 
-    const dribblePoleR: Vec3 = { x: -fx * 0.45 + rx * 0.85, y: -fy * 0.45 + ry * 0.85, z: -0.35 };
-    const dribblePoleL: Vec3 = { x: -fx * 0.45 - rx * 0.85, y: -fy * 0.45 - ry * 0.85, z: -0.35 };
+    const isCrossoverBeat = dribbleMotion.isCrossoverBeat;
+    const isTweenBeat = dribbleMotion.isTweenBeat;
+    const pickupDip = ballPickupBlend * 0.44;
+    const ballTrackX = sx + rx * dribbleLat + fx * dribbleFwd;
+    const ballTrackY = sy + ry * dribbleLat + fy * dribbleFwd;
 
-    if (activeRight) {
-      const wristRTarget: Vec3 = {
-        x: ballTrackX - fx * 0.1,
-        y: ballTrackY - fy * 0.1,
-        z: ballTopZ + 0.14,
-      };
-      const solvedR = solveTwoBoneLimb(
-        shoulderRWorld,
-        wristRTarget,
-        UPPER_ARM_LEN,
-        FOREARM_LEN,
-        dribblePoleR
-      );
-      elbowRWorld = solvedR.mid;
-      wristRWorld = solvedR.end;
-      handRWorld = {
-        x: wristRWorld.x + fx * 0.12,
-        y: wristRWorld.y + fy * 0.12,
-        z: wristRWorld.z - 0.14,
-      };
+    const relCrossU = smoothstep01(0.5 - 0.5 * Math.cos(0.48 * Math.PI));
+    const relSweepAmp = isTweenBeat ? 0.96 : 1.04;
+    const relLat = (dribbleStartSide + (dribbleEndSide - dribbleStartSide) * relCrossU) * relSweepAmp;
+    const relUnderCurve = Math.sin(0.48 * Math.PI);
+    const relFwd = isTweenBeat
+      ? 0.92 - relUnderCurve * relUnderCurve * 0.88
+      : 0.98 + relUnderCurve * 0.18;
+    const relBounce = Math.max(0, 1 - Math.pow(0.48 * 2, 1.8));
+    const relContact = Math.pow(relBounce, 1.15);
+    const relPalmZ =
+      waitPalmZ * (1 - relContact) + (BALL_RADIUS + relBounce * dribblePeakZ + BALL_RADIUS * 0.96) * relContact;
+    const relLowZ = isTweenBeat ? Math.sin(0.48 * Math.PI) * 0.2 : 0;
 
-      const wristLTarget: Vec3 = {
-        x: sx - rx * (0.52 + dribbleTier * 0.08) + fx * 0.64,
-        y: sy - ry * (0.52 + dribbleTier * 0.08) + fy * 0.64,
-        z: sz + 4.02 - crouch * 0.45 - pickupDip * 0.6 + breath,
-      };
-      const solvedL = solveTwoBoneLimb(
-        shoulderLWorld,
-        wristLTarget,
-        UPPER_ARM_LEN,
-        FOREARM_LEN,
-        dribblePoleL
-      );
-      elbowLWorld = solvedL.mid;
-      wristLWorld = solvedL.end;
-      handLWorld = {
-        x: wristLWorld.x + fx * 0.1,
-        y: wristLWorld.y + fy * 0.1,
-        z: wristLWorld.z + (1 - dribbleBounce) * (0.12 + dribbleTier * 0.05),
-      };
-    } else {
-      const wristLTarget: Vec3 = {
-        x: ballTrackX - fx * 0.1,
-        y: ballTrackY - fy * 0.1,
-        z: ballTopZ + 0.14,
-      };
-      const solvedL = solveTwoBoneLimb(
-        shoulderLWorld,
-        wristLTarget,
-        UPPER_ARM_LEN,
-        FOREARM_LEN,
-        dribblePoleL
-      );
-      elbowLWorld = solvedL.mid;
-      wristLWorld = solvedL.end;
-      handLWorld = {
-        x: wristLWorld.x + fx * 0.12,
-        y: wristLWorld.y + fy * 0.12,
-        z: wristLWorld.z - 0.14,
+    const dribblePoleR: Vec3 = {
+      x: -fx * (0.45 + dribbleTweenAmt * 0.22) + rx * 0.85,
+      y: -fy * (0.45 + dribbleTweenAmt * 0.22) + ry * 0.85,
+      z: -0.35,
+    };
+    const dribblePoleL: Vec3 = {
+      x: -fx * (0.45 + dribbleTweenAmt * 0.22) - rx * 0.85,
+      y: -fy * (0.45 + dribbleTweenAmt * 0.22) - ry * 0.85,
+      z: -0.35,
+    };
+
+    const compute2DDribbleArm = (sideSign: -1 | 1, shoulderPos: Vec3, pole: Vec3) => {
+      const shieldX =
+        sx + rx * (sideSign * (0.48 + dribbleTier * 0.08)) + fx * (0.68 - dribbleTweenAmt * 0.16);
+      const shieldY =
+        sy + ry * (sideSign * (0.48 + dribbleTier * 0.08)) + fy * (0.68 - dribbleTweenAmt * 0.16);
+      const shieldZ =
+        sz + 3.96 - crouch * 0.48 + dribbleHipGroove * 0.65 - pickupDip * 0.6 + breath;
+
+      const trackFwdOffset = isTweenBeat ? (dribblePhase < 0.5 ? -0.04 : -0.08) : -0.1;
+      const tweenLowZ = isTweenBeat ? Math.sin(dribblePhase * Math.PI) * 0.2 : 0;
+      const trackTarget: Vec3 = {
+        x: ballTrackX + fx * trackFwdOffset,
+        y: ballTrackY + fy * trackFwdOffset,
+        z: Math.max(sz + 1.4, activePalmZ + 0.12 - pickupDip * 0.5 - tweenLowZ),
       };
 
-      const wristRTarget: Vec3 = {
-        x: sx + rx * 0.56 + fx * 0.62,
-        y: sy + ry * 0.56 + fy * 0.62,
-        z: sz + 4.04 - crouch * 0.45 - pickupDip * 0.6 + breath,
-      };
-      const solvedR = solveTwoBoneLimb(
-        shoulderRWorld,
-        wristRTarget,
+      let wristTarget: Vec3;
+      let ballHandBlend = 0;
+
+      if (!isCrossoverBeat) {
+        if (sideSign === dribbleStartSide) {
+          wristTarget = trackTarget;
+          ballHandBlend = 1;
+        } else {
+          wristTarget = { x: shieldX, y: shieldY, z: shieldZ };
+          ballHandBlend = 0;
+        }
+      } else if (sideSign === dribbleStartSide) {
+        if (dribblePhase <= 0.48) {
+          wristTarget = trackTarget;
+          ballHandBlend = 1;
+        } else {
+          const retractU = smoothstep01((dribblePhase - 0.48) / 0.46);
+          const relX = sx + rx * relLat + fx * (relFwd + (isTweenBeat ? -0.04 : -0.1));
+          const relY = sy + ry * relLat + fy * (relFwd + (isTweenBeat ? -0.04 : -0.1));
+          const relZ = Math.max(sz + 1.4, relPalmZ + 0.12 - pickupDip * 0.5 - relLowZ);
+          wristTarget = {
+            x: relX + (shieldX - relX) * retractU,
+            y: relY + (shieldY - relY) * retractU,
+            z: relZ + (shieldZ - relZ) * retractU,
+          };
+          ballHandBlend = 1 - retractU;
+        }
+      } else {
+        const readyCatchFwd = isTweenBeat ? 0.34 : 0.86;
+        const readyCatchLat = sideSign * (isTweenBeat ? 0.84 : 0.9);
+        const readyCatchZ = isTweenBeat ? Math.max(sz + 1.56, waitPalmZ - 0.28) : waitPalmZ + 0.04;
+        const readyCatchX = sx + rx * readyCatchLat + fx * readyCatchFwd;
+        const readyCatchY = sy + ry * readyCatchLat + fy * readyCatchFwd;
+
+        if (dribblePhase < 0.5) {
+          const anticipateU = smoothstep01(dribblePhase / 0.48);
+          wristTarget = {
+            x: shieldX + (readyCatchX - shieldX) * anticipateU,
+            y: shieldY + (readyCatchY - shieldY) * anticipateU,
+            z: shieldZ + (readyCatchZ - shieldZ) * anticipateU,
+          };
+          ballHandBlend = anticipateU * 0.82;
+        } else {
+          const catchU = smoothstep01((dribblePhase - 0.5) / 0.38);
+          wristTarget = {
+            x: readyCatchX + (trackTarget.x - readyCatchX) * catchU,
+            y: readyCatchY + (trackTarget.y - readyCatchY) * catchU,
+            z: readyCatchZ + (trackTarget.z - readyCatchZ) * catchU,
+          };
+          ballHandBlend = 0.82 + 0.18 * catchU;
+        }
+      }
+
+      const solved = solveTwoBoneLimb(
+        shoulderPos,
+        wristTarget,
         UPPER_ARM_LEN,
         FOREARM_LEN,
-        dribblePoleR
+        pole
       );
-      elbowRWorld = solvedR.mid;
-      wristRWorld = solvedR.end;
-      handRWorld = {
-        x: wristRWorld.x + fx * 0.1,
-        y: wristRWorld.y + fy * 0.1,
-        z: wristRWorld.z + (1 - dribbleBounce) * 0.14,
+      const hand: Vec3 = {
+        x:
+          solved.end.x +
+          fx * (isTweenBeat ? 0.08 : 0.1 + ballHandBlend * 0.03) +
+          rx * (dribbleLatVel * 0.02 * ballHandBlend),
+        y:
+          solved.end.y +
+          fy * (isTweenBeat ? 0.08 : 0.1 + ballHandBlend * 0.03) +
+          ry * (dribbleLatVel * 0.02 * ballHandBlend),
+        z:
+          solved.end.z +
+          (1 - ballHandBlend) * ((1 - dribbleBounce) * (0.1 + dribbleTier * 0.04)) -
+          ballHandBlend * 0.14 * contactBlend,
       };
-    }
+      return { elbow: solved.mid, wrist: solved.end, hand };
+    };
+
+    const armR = compute2DDribbleArm(1, shoulderRWorld, dribblePoleR);
+    const armL = compute2DDribbleArm(-1, shoulderLWorld, dribblePoleL);
+    elbowRWorld = armR.elbow;
+    wristRWorld = armR.wrist;
+    handRWorld = armR.hand;
+    elbowLWorld = armL.elbow;
+    wristLWorld = armL.wrist;
+    handLWorld = armL.hand;
   } else {
-    // Fluid 2-bone IK jump-shot stroke: shot-pocket dip -> forehead set point -> full release extension & gooseneck snap
+    // Fluid 2-bone IK jump-shot stroke: rack pickup -> shot-pocket dip -> forehead set point -> high release & gooseneck snap
     const pocketLift = isHoldingShot
-      ? 0.14 + shotRiseProgress * 0.88
+      ? 0.12 + shotRiseProgress * 0.94
       : ft > 0
-        ? 1.24
-        : 0.14;
+        ? 1.28
+        : 0.12;
     const dipDrop = isHoldingShot
-      ? Math.sin(Math.min(1, meterValue / 0.42) * Math.PI) * 0.34
+      ? Math.sin(Math.min(1, meterValue / 0.42) * Math.PI) * 0.36
       : 0;
-    const releaseExt = ft > 0 ? Math.min(1, ft * 2.2) : 0;
-    const pickupDrop = !isHoldingShot && ft <= 0 ? ballPickupBlend * 0.62 : 0;
-    const pickupSide = !isHoldingShot && ft <= 0 ? ballPickupBlend * 0.36 : 0;
+    const releaseExt = ft > 0 ? Math.min(1, ft * 2.15) : 0;
+    const pickupDrop = !isHoldingShot && ft <= 0 ? ballPickupBlend * 0.65 : 0;
+    const pickupSide = !isHoldingShot && ft <= 0 ? ballPickupBlend * 0.55 : 0;
 
     // Right shooting wrist sweeps smoothly upward along vertical shot line above shoulder
     const wristRTarget: Vec3 = {
       x:
         sx +
-        rx * (0.34 - pocketLift * 0.16 + pickupSide) +
-        fx * (0.58 + pocketLift * 0.48 + releaseExt * 0.24),
+        rx * (0.34 - pocketLift * 0.15 + pickupSide) +
+        fx * (0.56 + pocketLift * 0.46 + releaseExt * 0.24),
       y:
         sy +
-        ry * (0.34 - pocketLift * 0.16 + pickupSide) +
-        fy * (0.58 + pocketLift * 0.48 + releaseExt * 0.24),
+        ry * (0.34 - pocketLift * 0.15 + pickupSide) +
+        fy * (0.56 + pocketLift * 0.46 + releaseExt * 0.24),
       z:
         sz +
+        preJumpLift +
         4.32 +
-        pocketLift * 2.66 +
-        releaseExt * 0.68 -
+        pocketLift * 2.7 +
+        releaseExt * 0.72 -
         dipDrop -
         pickupDrop -
-        crouch * 0.46 +
+        crouch * 0.44 +
         breath +
         heelLift * 0.78,
     };
     // Shooting elbow stays tucked under the ball pointing forward toward the rim
     const elbowRPole: Vec3 = {
-      x: fx * 0.92 + rx * 0.18,
-      y: fy * 0.92 + ry * 0.18,
+      x: fx * 0.94 + rx * 0.16,
+      y: fy * 0.94 + ry * 0.16,
       z: -0.46,
     };
     const solvedR = solveTwoBoneLimb(
@@ -2469,21 +2460,23 @@ function drawAthleteModel(
     handRWorld = {
       x: wristRWorld.x + fx * (0.1 + releaseExt * 0.22),
       y: wristRWorld.y + fy * (0.1 + releaseExt * 0.22),
-      z: wristRWorld.z + (0.16 - releaseExt * 0.28),
+      z: wristRWorld.z + (0.16 - releaseExt * 0.3),
     };
 
     // Guide hand (left) cradles side of ball in pocket & peels off cleanly upon release
-    const guidePeel = ft > 0 ? 0.3 + Math.min(1, ft * 1.55) * 0.22 : 0;
+    const guidePeel = ft > 0 ? 0.28 + Math.min(1, ft * 1.55) * 0.28 : 0;
+    const guideHeight = Math.min(0.9, pocketLift);
     const wristLTarget: Vec3 = {
-      x: sx - rx * (0.26 + guidePeel) + fx * (0.56 + Math.min(0.88, pocketLift) * 0.44),
-      y: sy - ry * (0.26 + guidePeel) + fy * (0.56 + Math.min(0.88, pocketLift) * 0.44),
+      x: sx - rx * (0.24 + guidePeel) + fx * (0.56 + guideHeight * 0.44),
+      y: sy - ry * (0.24 + guidePeel) + fy * (0.56 + guideHeight * 0.44),
       z:
         sz +
-        4.26 +
-        Math.min(0.88, pocketLift) * 2.48 -
+        preJumpLift +
+        4.28 +
+        guideHeight * 2.52 -
         dipDrop -
         pickupDrop * 0.65 -
-        crouch * 0.46 +
+        crouch * 0.44 +
         breath +
         heelLift * 0.78,
     };
@@ -2575,15 +2568,90 @@ function drawAthleteModel(
     ctx.restore();
   }
 
+  // Dynamic heat signature shimmer on shooter (faint orange -> amber -> yellow -> brilliant white at max streak)
+  let heatHex = '#F97316';
+  let heatPower2D = 0;
+  if (!isGhost && streak >= 1) {
+    heatPower2D = Math.min(1, streak / 12);
+    const lerpRgb = (a: [number, number, number], b: [number, number, number], u: number): [number, number, number] => [
+      Math.round(a[0] + (b[0] - a[0]) * u),
+      Math.round(a[1] + (b[1] - a[1]) * u),
+      Math.round(a[2] + (b[2] - a[2]) * u),
+    ];
+    let rgb: [number, number, number];
+    if (heatPower2D < 0.25) {
+      rgb = lerpRgb([234, 88, 12], [249, 115, 22], heatPower2D / 0.25);
+    } else if (heatPower2D < 0.55) {
+      rgb = lerpRgb([249, 115, 22], [251, 191, 36], (heatPower2D - 0.25) / 0.3);
+    } else if (heatPower2D < 0.82) {
+      rgb = lerpRgb([251, 191, 36], [254, 240, 138], (heatPower2D - 0.55) / 0.27);
+    } else {
+      rgb = lerpRgb([254, 240, 138], [255, 255, 255], (heatPower2D - 0.82) / 0.18);
+    }
+    heatHex = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+    const coreRgb = lerpRgb(rgb, [255, 255, 255], Math.min(1, heatPower2D * 0.65));
+
+    const bodyMidX = (shoulderCenter.x + hip.x) * 0.5;
+    const bodyMidY = (shoulderCenter.y + hip.y) * 0.5;
+    const shimmerPulse =
+      0.84 + 0.16 * Math.sin(clockTime * (6.0 + heatPower2D * 10.0)) * Math.cos(clockTime * 3.5);
+    const heatRadius = s * (1.05 + heatPower2D * 1.35) * shimmerPulse;
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const heatGrad = ctx.createRadialGradient(
+      bodyMidX,
+      bodyMidY,
+      s * 0.1,
+      bodyMidX,
+      bodyMidY,
+      heatRadius
+    );
+    heatGrad.addColorStop(
+      0,
+      `rgba(${coreRgb[0]}, ${coreRgb[1]}, ${coreRgb[2]}, ${(0.1 + heatPower2D * 0.44) * shimmerPulse})`
+    );
+    heatGrad.addColorStop(
+      0.52,
+      `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.06 + heatPower2D * 0.28) * shimmerPulse})`
+    );
+    heatGrad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
+    ctx.fillStyle = heatGrad;
+    ctx.beginPath();
+    ctx.ellipse(bodyMidX, bodyMidY, heatRadius * 0.72, heatRadius * 1.24, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rising shimmering thermal convection ribbons
+    const ribbonCount = 2 + Math.min(6, Math.floor(streak * 0.6));
+    ctx.lineCap = 'round';
+    for (let rIdx = 0; rIdx < ribbonCount; rIdx++) {
+      const rPhase = (clockTime * (1.0 + heatPower2D * 1.25) + rIdx / ribbonCount) % 1;
+      const lateral = Math.sin(rIdx * 2.1 + clockTime * 2.4) * s * (0.42 + heatPower2D * 0.32);
+      const xBase = bodyMidX + lateral;
+      const yBottom = hip.y + s * 0.25 - rPhase * s * (1.85 + heatPower2D * 1.1);
+      const segH = s * (0.42 + heatPower2D * 0.35);
+      const swayX = Math.sin(clockTime * 8.5 + rPhase * 8.0 + rIdx) * s * 0.14;
+      ctx.strokeStyle = `rgba(${coreRgb[0]}, ${coreRgb[1]}, ${coreRgb[2]}, ${(1 - rPhase) * (0.14 + heatPower2D * 0.42)})`;
+      ctx.lineWidth = Math.max(1.2, s * (0.045 + heatPower2D * 0.055) * (1 - rPhase * 0.5));
+      ctx.beginPath();
+      ctx.moveTo(xBase, yBottom);
+      ctx.quadraticCurveTo(xBase + swayX, yBottom - segH * 0.5, xBase - swayX * 0.6, yBottom - segH);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   ctx.globalAlpha = isGhost ? Math.min(0.92, alpha + ghostAuraPower * 0.34) : alpha;
 
   const activeStroke = isGhost && streak >= 3 ? ghostAuraColors.hex : strokeColor;
-  if (isGhost && streak >= 2) {
-    ctx.shadowColor = ghostAuraColors.hex;
-    ctx.shadowBlur = Math.min(24, s * (0.28 + ghostAuraPower * 0.75));
-  } else if (!isGhost && streak >= 3) {
-    ctx.shadowColor = streak >= 6 ? '#F59E0B' : '#F9631C';
-    ctx.shadowBlur = Math.min(18, s * 0.45);
+  if (!isMobilePerf) {
+    if (isGhost && streak >= 2) {
+      ctx.shadowColor = ghostAuraColors.hex;
+      ctx.shadowBlur = Math.min(24, s * (0.28 + ghostAuraPower * 0.75));
+    } else if (!isGhost && streak >= 1) {
+      ctx.shadowColor = heatHex;
+      ctx.shadowBlur = Math.min(26, s * (0.14 + heatPower2D * 0.68));
+    }
   }
 
   // Subtle speed streaks trailing behind runner while sprinting
@@ -2617,6 +2685,101 @@ function drawAthleteModel(
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  // Compute 5+ streak orbiting particle flares (back-half behind body, front-half in front)
+  const flareFront: Array<{
+    hx: number;
+    hy: number;
+    tx: number;
+    ty: number;
+    r: number;
+    alpha: number;
+    coreHex: string;
+    tailHex: string;
+  }> = [];
+  if (!isGhost && streak >= 5) {
+    const flareIntensity = Math.min(1, (streak - 5) / 6);
+    const coreHex = streak >= 9 ? '#FFFBEB' : '#FEF08A';
+    const tailHex = streak >= 9 ? '#FBBF24' : streak >= 7 ? '#F59E0B' : '#FB923C';
+    const orbitZ = sz + 3.45;
+
+    const drawFlareParticle = (
+      hx: number,
+      hy: number,
+      tx: number,
+      ty: number,
+      r: number,
+      pAlpha: number
+    ) => {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = pAlpha * 0.72;
+      ctx.strokeStyle = tailHex;
+      ctx.lineWidth = r * 1.45;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+
+      ctx.globalAlpha = pAlpha * 0.95;
+      ctx.fillStyle = coreHex;
+      ctx.beginPath();
+      ctx.arc(hx, hy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    for (let i = 0; i < 10; i++) {
+      const ring = i % 2;
+      const slot = Math.floor(i / 2);
+      const slotFrac = (slot / 5) * Math.PI * 2;
+      const dirSign = ring === 0 ? 1 : -1;
+      const omega = dirSign * ((ring === 0 ? 3.8 : 3.2) + flareIntensity * 1.65);
+      const angle = slotFrac + clockTime * omega;
+      const baseRad = (ring === 0 ? 1.56 : 1.82) + 0.14 * Math.sin(clockTime * 3.6 + i * 1.3);
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const tiltHeight = ring === 0 ? 0.68 * sinA : -0.78 * cosA;
+      const bob = Math.sin(clockTime * 4.5 + i * 1.7) * 0.22;
+
+      const wx = sx + cosA * baseRad;
+      const wy = sy + sinA * baseRad;
+      const wz = orbitZ + (ring === 0 ? 0.18 : -0.15) + tiltHeight + bob;
+
+      const tanX = -sinA * baseRad * omega;
+      const tanY = cosA * baseRad * omega;
+      const tanZ = (ring === 0 ? 0.68 * cosA : 0.78 * sinA) * omega;
+      const tLen = Math.hypot(tanX, tanY, tanZ) || 1;
+
+      const pHead = projectPoint(basis, { x: wx, y: wy, z: wz });
+      const pTail = projectPoint(basis, {
+        x: wx - (tanX / tLen) * (0.48 + flareIntensity * 0.24),
+        y: wy - (tanY / tLen) * (0.48 + flareIntensity * 0.24),
+        z: wz - (tanZ / tLen) * (0.48 + flareIntensity * 0.24),
+      });
+      if (!pHead.visible || !pTail.visible) continue;
+
+      const pulseScale = 0.78 + 0.36 * Math.sin(clockTime * 9.5 + i * 2.1) + flareIntensity * 0.24;
+      const radius = Math.max(2.1, pHead.scale * 0.088 * pulseScale);
+      const pAlpha = alpha * (0.75 + flareIntensity * 0.25);
+
+      if (pHead.depth >= hip.depth) {
+        drawFlareParticle(pHead.x, pHead.y, pTail.x, pTail.y, radius, pAlpha);
+      } else {
+        flareFront.push({
+          hx: pHead.x,
+          hy: pHead.y,
+          tx: pTail.x,
+          ty: pTail.y,
+          r: radius,
+          alpha: pAlpha,
+          coreHex,
+          tailHex,
+        });
+      }
+    }
   }
 
   // 1. Stick Legs (hip -> knee -> ankle -> toe) + athletic sneaker accents
@@ -2663,16 +2826,52 @@ function drawAthleteModel(
     }
   }
 
-  // Subtle joint dots at knees/elbows/shoulders for clean stick articulation
+  // 3b. Shooting Arm Compression Sleeve & Wristbands (2D fallback rendering)
+  if (!isGhost) {
+    const sleeveMode = avatarCustomisation?.shootingSleeve ?? 'FULL';
+    if (sleeveMode === 'FULL') {
+      drawStickLimb(ctx, [shoulderR, elbowR, wristR], lineW * 1.02, '#0D131F');
+    } else if (sleeveMode === 'FOREARM') {
+      drawStickLimb(ctx, [elbowR, wristR], lineW * 0.98, '#0D131F');
+    }
+
+    const wbMode = avatarCustomisation?.wristbands ?? 'BOTH';
+    ctx.fillStyle = accentColor;
+    if (wbMode !== 'NONE' && wristR.visible) {
+      ctx.beginPath();
+      ctx.arc(wristR.x, wristR.y, Math.max(2.2, lineW * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (wbMode === 'BOTH' && wristL.visible) {
+      ctx.beginPath();
+      ctx.arc(wristL.x, wristL.y, Math.max(2.2, lineW * 0.65), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Subtle joint dots at knees/elbows/shoulders for clean articulation
+  const kneeMode = isGhost ? 'NONE' : (avatarCustomisation?.kneeSleeves ?? 'BOTH');
   ctx.fillStyle = accentColor;
-  for (const jt of [hip, kneeL, kneeR, shoulderL, shoulderR, elbowL, elbowR]) {
+  for (const jt of [hip, shoulderL, shoulderR, elbowL, elbowR]) {
     if (!jt.visible) continue;
     ctx.beginPath();
     ctx.arc(jt.x, jt.y, Math.max(1.8, lineW * 0.58), 0, Math.PI * 2);
     ctx.fill();
   }
+  if (kneeL.visible) {
+    ctx.fillStyle = kneeMode === 'BOTH' ? '#0D131F' : accentColor;
+    ctx.beginPath();
+    ctx.arc(kneeL.x, kneeL.y, Math.max(2.0, lineW * (kneeMode === 'BOTH' ? 0.72 : 0.58)), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  if (kneeR.visible) {
+    ctx.fillStyle = kneeMode !== 'NONE' ? '#0D131F' : accentColor;
+    ctx.beginPath();
+    ctx.arc(kneeR.x, kneeR.y, Math.max(2.0, lineW * (kneeMode !== 'NONE' ? 0.72 : 0.58)), 0, Math.PI * 2);
+    ctx.fill();
+  }
 
-  // 4. Stick Figure Head (clean circle + athletic headband stripe)
+  // 4. Stick Figure Head (clean circle + custom headband + eyewear)
   ctx.fillStyle = isGhost ? 'rgba(15, 23, 42, 0.55)' : '#141B29';
   ctx.beginPath();
   ctx.arc(head.x, head.y, headR, 0, Math.PI * 2);
@@ -2682,12 +2881,36 @@ function drawAthleteModel(
   ctx.stroke();
 
   if (!isGhost) {
-    ctx.strokeStyle = accentColor;
-    ctx.lineWidth = Math.max(1.8, headR * 0.24);
-    ctx.beginPath();
-    ctx.moveTo(head.x - headR * 0.92, head.y - headR * 0.18);
-    ctx.lineTo(head.x + headR * 0.92, head.y - headR * 0.18);
-    ctx.stroke();
+    const hbStyle = avatarCustomisation?.headbandStyle ?? 'CLASSIC';
+    if (hbStyle !== 'NONE') {
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = Math.max(1.8, headR * (hbStyle === 'WIDE' ? 0.38 : 0.24));
+      ctx.beginPath();
+      ctx.moveTo(head.x - headR * 0.92, head.y - headR * 0.22);
+      ctx.lineTo(head.x + headR * 0.92, head.y - headR * 0.22);
+      ctx.stroke();
+    }
+
+    const eyeStyle = avatarCustomisation?.eyewear ?? 'NONE';
+    if (eyeStyle === 'VISOR') {
+      ctx.fillStyle = 'rgba(11, 18, 32, 0.85)';
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = Math.max(1.2, headR * 0.12);
+      ctx.beginPath();
+      ctx.roundRect(head.x - headR * 0.72, head.y - headR * 0.06, headR * 1.44, headR * 0.36, 3);
+      ctx.fill();
+      ctx.stroke();
+    } else if (eyeStyle === 'GOGGLES') {
+      ctx.fillStyle = 'rgba(11, 18, 32, 0.85)';
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = Math.max(1.2, headR * 0.12);
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(head.x + side * headR * 0.34, head.y + headR * 0.08, headR * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
   }
 
   // 5. Held or Procedural Dribbling Basketball
@@ -2711,16 +2934,20 @@ function drawAthleteModel(
         ctx.beginPath();
         ctx.ellipse(dbShadow.x, dbShadow.y, sr * 1.12, sr * 0.52, 0, 0, Math.PI * 2);
         ctx.fill();
-        if (dribbleTier >= 2 && dribbleBounce < 0.22) {
+        if (dribbleBounce < 0.18) {
           ctx.strokeStyle =
-            dribbleTier >= 3 ? 'rgba(245, 158, 11, 0.55)' : 'rgba(249, 99, 28, 0.45)';
-          ctx.lineWidth = Math.max(1.2, dbShadow.scale * 0.06);
+            dribbleTier >= 3
+              ? 'rgba(245, 158, 11, 0.55)'
+              : dribbleTier >= 2
+                ? 'rgba(249, 99, 28, 0.45)'
+                : 'rgba(255, 255, 255, 0.24)';
+          ctx.lineWidth = Math.max(1.1, dbShadow.scale * 0.055);
           ctx.beginPath();
           ctx.ellipse(
             dbShadow.x,
             dbShadow.y,
-            sr * (1.5 + (0.22 - dribbleBounce) * 2.2),
-            sr * (0.72 + (0.22 - dribbleBounce) * 1.1),
+            sr * (1.35 + (0.18 - dribbleBounce) * 2.1),
+            sr * (0.65 + (0.18 - dribbleBounce) * 1.05),
             0,
             0,
             Math.PI * 2
@@ -2731,24 +2958,34 @@ function drawAthleteModel(
       }
       const db = projectPoint(basis, dribbleBallPos);
       if (db.visible) {
+        const squash = dribbleBounce < 0.09 ? 1 - (0.09 - dribbleBounce) * 1.15 : 1;
+        ctx.save();
+        if (squash < 0.995) {
+          ctx.translate(db.x, db.y);
+          ctx.scale(2 - squash, squash);
+          ctx.translate(-db.x, -db.y);
+        }
         drawBasketballSprite(
           ctx,
           db.x,
           db.y,
           BALL_RADIUS * db.scale,
           heldBall.isMoney,
-          clockTime * (4.5 + dribbleTier * 2.4),
+          clockTime * (4.8 + dribbleTier * 2.4),
           streak >= 6 ? 1.15 : streak >= 3 ? 0.85 : 0,
           isGhost,
           isGhost ? 'classic_leather' : ballSkin,
-          clockTime
+          clockTime,
+          isMobilePerf
         );
+        ctx.restore();
       }
     } else {
+      // Ball sits snugly between the shooting palm and cradling guide hand
       const heldBallPos: Vec3 = {
-        x: (handRWorld.x + handLWorld.x) * 0.5 + fx * 0.16,
-        y: (handRWorld.y + handLWorld.y) * 0.5 + fy * 0.16,
-        z: handRWorld.z + 0.28,
+        x: handRWorld.x * 0.64 + handLWorld.x * 0.36 + fx * 0.14,
+        y: handRWorld.y * 0.64 + handLWorld.y * 0.36 + fy * 0.14,
+        z: handRWorld.z + BALL_RADIUS * 0.72,
       };
       const hb = projectPoint(basis, heldBallPos);
       if (hb.visible) {
@@ -2758,72 +2995,36 @@ function drawAthleteModel(
           hb.y,
           BALL_RADIUS * hb.scale,
           heldBall.isMoney,
-          0.3,
+          0.35 + (isHoldingShot ? shotRiseProgress * 0.45 : 0),
           streak >= 3 ? 0.8 : 0,
           isGhost,
           isGhost ? 'classic_leather' : ballSkin,
-          clockTime
+          clockTime,
+          isMobilePerf
         );
       }
     }
   }
 
-  // Optional floating player username tag above head (fades out cleanly during active shooting)
-  if (labelTag && (isGhost || labelAlpha > 0.015)) {
+  // Front-half orbiting streak flare particles (depth < hip.depth)
+  if (flareFront.length > 0) {
     ctx.save();
-    ctx.shadowBlur = 0;
-    if (isGhost) {
-      ctx.globalAlpha = 0.98;
-      const tagText = streak >= 2 ? `${labelTag} · ${streak} STREAK` : labelTag;
-      const floatBob = Math.sin(clockTime * 2.2) * 1.2;
-      const labelY = head.y - headR - 14 + floatBob;
-      ctx.font = '700 12px "DM Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const textW = ctx.measureText(tagText).width;
-      const boxW = textW + 14;
-      const boxH = 20;
-      const boxX = head.x - boxW * 0.5;
-      const boxY = labelY - boxH * 0.5;
-
-      ctx.fillStyle = 'rgba(3, 5, 9, 0.97)';
-      ctx.strokeStyle =
-        streak >= 2 ? 'rgba(253, 224, 71, 0.95)' : 'rgba(125, 211, 252, 0.95)';
-      ctx.lineWidth = 1.4;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    for (const fp of flareFront) {
+      ctx.globalAlpha = fp.alpha * 0.72;
+      ctx.strokeStyle = fp.tailHex;
+      ctx.lineWidth = fp.r * 1.45;
       ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, boxH, 4);
-      ctx.fill();
+      ctx.moveTo(fp.tx, fp.ty);
+      ctx.lineTo(fp.hx, fp.hy);
       ctx.stroke();
 
-      ctx.fillStyle = streak >= 2 ? '#FEF08A' : '#FFFFFF';
-      ctx.fillText(tagText, head.x, labelY + 0.5);
-    } else {
-      const clampedLabelAlpha = Math.max(0, Math.min(1, labelAlpha));
-      ctx.globalAlpha = alpha * clampedLabelAlpha;
-      const cleanName =
-        labelTag.length > 18 ? `${labelTag.slice(0, 17).trimEnd()}…` : labelTag;
-      const floatBob = Math.sin(clockTime * 2.2) * 1.4;
-      const labelY = head.y - headR - 14 + floatBob;
-      ctx.font = '700 12px "DM Sans", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const textW = ctx.measureText(cleanName).width;
-      const boxW = textW + 14;
-      const boxH = 20;
-      const boxX = head.x - boxW * 0.5;
-      const boxY = labelY - boxH * 0.5;
-
-      ctx.fillStyle = 'rgba(3, 5, 9, 0.97)';
-      ctx.strokeStyle =
-        streak >= 3 ? 'rgba(253, 224, 71, 0.95)' : 'rgba(255, 255, 255, 0.45)';
-      ctx.lineWidth = 1.4;
+      ctx.globalAlpha = fp.alpha * 0.95;
+      ctx.fillStyle = fp.coreHex;
       ctx.beginPath();
-      ctx.roundRect(boxX, boxY, boxW, boxH, 4);
+      ctx.arc(fp.hx, fp.hy, fp.r, 0, Math.PI * 2);
       ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(cleanName, head.x, labelY + 0.5);
     }
     ctx.restore();
   }
@@ -2880,12 +3081,12 @@ function drawShooter(
     streak: state.streak,
     clockTime: state.clockTime,
     strokeColor: '#F4EFE6',
-    accentColor: '#00ffaa',
+    accentColor: state.avatarCustomisation?.accentColor ?? '#00ffaa',
     alpha: 1.0,
     heldBall,
     ballSkin: state.ballSkin ?? 'classic_leather',
-    labelTag: state.shooterName?.trim() || 'Shooter',
-    labelAlpha: state.shooterLabelAlpha,
+    avatarCustomisation: state.avatarCustomisation,
+    isMobilePerf: Boolean(state.isMobilePerf),
   });
 }
 
@@ -2893,7 +3094,8 @@ function drawOpponentGhost(
   ctx: CanvasRenderingContext2D,
   basis: ReturnType<typeof buildCameraBasis>,
   ghost: OpponentGhostState,
-  clockTime: number
+  clockTime: number,
+  isMobilePerf = false
 ): void {
   const ghostMoving = Boolean(ghost.isMoving);
   const ghostDribbling = !ghostMoving && ghost.z <= 0.08 && ghost.followThrough <= 0.05;
@@ -2917,7 +3119,7 @@ function drawOpponentGhost(
     alpha: 0.56,
     heldBall: ghostDribbling ? { isMoney: false } : null,
     isGhost: true,
-    labelTag: ghost.name,
+    isMobilePerf,
   });
 }
 
@@ -2930,7 +3132,13 @@ function drawShotMeter(
 ): void {
   const isPracticeGuide =
     state.mode === 'PRACTICE' && (state.phase === 'PLAYING' || state.phase === 'COUNTDOWN');
-  const showMeter = state.isHoldingShot || state.meterFeedbackTimer > 0 || isPracticeGuide;
+  const showActiveMeter = state.isHoldingShot || state.meterFeedbackTimer > 0 || isPracticeGuide;
+  const hasRackBallReady =
+    state.phase === 'PLAYING' &&
+    !state.isMovingToRack &&
+    state.currentRack < RACK_CONFIGS.length &&
+    state.currentBall < getRackBallCount(state.currentRack);
+
   const anchorProj = projectPoint(basis, {
     x: state.shooterPos.x,
     y: state.shooterPos.y,
@@ -2948,7 +3156,7 @@ function drawShotMeter(
   const mx = Math.max(radius + 22, Math.min(viewportWidth - radius - 22, rawMx));
   const my = Math.max(radius + 108, Math.min(viewportHeight - 54, rawMy));
 
-  if (!showMeter) {
+  if (!showActiveMeter && !hasRackBallReady) {
     if (state.isMovingToRack && state.phase === 'PLAYING') {
       ctx.save();
       const moveText = 'MOVING TO NEXT RACK';
@@ -2963,31 +3171,11 @@ function drawShotMeter(
       ctx.strokeStyle = 'rgba(253, 224, 71, 0.9)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.roundRect(px, py, promptW, promptH, 4);
+      roundedRectPath(ctx, px, py, promptW, promptH, 4);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#FEF08A';
       ctx.fillText(moveText, px + promptW * 0.5, py + promptH * 0.5 + 0.5);
-      ctx.restore();
-    } else if (!state.hasShotAnyBall) {
-      ctx.save();
-      const promptText = isCompact ? 'HOLD & RELEASE TO SHOOT' : 'HOLD SPACE / CLICK';
-      ctx.font = `700 ${isCompact ? 10 : 11}px "Space Mono", monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const promptW = ctx.measureText(promptText).width + 16;
-      const promptH = 22;
-      const px = Math.max(10, Math.min(viewportWidth - promptW - 10, mx - promptW * 0.5));
-      const py = my - 10 - promptH * 0.5;
-      ctx.fillStyle = 'rgba(3, 5, 9, 0.96)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.roundRect(px, py, promptW, promptH, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(promptText, px + promptW * 0.5, py + promptH * 0.5 + 0.5);
       ctx.restore();
     }
     return;
@@ -3020,8 +3208,13 @@ function drawShotMeter(
   const approachingPerf =
     state.isHoldingShot && clampedVal >= perfStart - 0.14 && clampedVal < perfStart;
 
+  const isLowStamina = state.phase === 'PLAYING' && state.stamina < STAMINA_LOW_THRESHOLD;
+
   ctx.save();
   ctx.lineCap = 'round';
+  if (!showActiveMeter) {
+    ctx.globalAlpha = isLowStamina ? 0.94 : 0.76;
+  }
 
   // Practice mode golden outer halo behind the Perfect Release Window
   if (isPracticeGuide) {
@@ -3037,13 +3230,21 @@ function drawShotMeter(
     ctx.stroke();
   }
 
-  ctx.strokeStyle = 'rgba(3, 5, 9, 0.96)';
-  ctx.lineWidth = isCompact ? 15 : 17;
+  if (isLowStamina) {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = isCompact ? 19 : 22;
+    ctx.beginPath();
+    ctx.arc(mx, my, radius, startAngle, endAngle);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = isLowStamina ? '#020305' : 'rgba(3, 5, 9, 0.96)';
+  ctx.lineWidth = isLowStamina ? (isCompact ? 16 : 19) : isCompact ? 15 : 17;
   ctx.beginPath();
   ctx.arc(mx, my, radius, startAngle, endAngle);
   ctx.stroke();
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.strokeStyle = isLowStamina ? 'rgba(255, 255, 255, 0.44)' : 'rgba(255, 255, 255, 0.28)';
   ctx.lineWidth = isCompact ? 9 : 11;
   ctx.beginPath();
   ctx.arc(mx, my, radius, startAngle, endAngle);
@@ -3091,22 +3292,37 @@ function drawShotMeter(
 
   if (hasLiveOrFeedback) {
     const fillAngle = startAngle + Math.min(1.03, clampedVal) * span;
-    ctx.strokeStyle = inPerf ? '#FDE047' : inMake ? '#34D399' : '#F4EFE6';
-    ctx.lineWidth = isCompact ? 4.5 : 5;
+    const tipColor = inPerf ? '#FDE047' : inMake ? '#34D399' : '#FFFFFF';
+    ctx.strokeStyle = tipColor;
+    ctx.lineWidth = isCompact ? 5 : 5.5;
     ctx.beginPath();
     ctx.arc(mx, my, radius, startAngle, fillAngle);
     ctx.stroke();
 
-    const nx1 = mx + Math.cos(fillAngle) * (radius - 9);
-    const ny1 = my + Math.sin(fillAngle) * (radius - 9);
-    const nx2 = mx + Math.cos(fillAngle) * (radius + 9);
-    const ny2 = my + Math.sin(fillAngle) * (radius + 9);
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 3;
+    const nx1 = mx + Math.cos(fillAngle) * (radius - 10);
+    const ny1 = my + Math.sin(fillAngle) * (radius - 10);
+    const nx2 = mx + Math.cos(fillAngle) * (radius + 10);
+    const ny2 = my + Math.sin(fillAngle) * (radius + 10);
+    ctx.strokeStyle = '#030508';
+    ctx.lineWidth = 5;
     ctx.beginPath();
     ctx.moveTo(nx1, ny1);
     ctx.lineTo(nx2, ny2);
     ctx.stroke();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.moveTo(nx1, ny1);
+    ctx.lineTo(nx2, ny2);
+    ctx.stroke();
+
+    const tipX = mx + Math.cos(fillAngle) * radius;
+    const tipY = my + Math.sin(fillAngle) * radius;
+    ctx.fillStyle = tipColor;
+    ctx.beginPath();
+    ctx.arc(tipX, tipY, isCompact ? 3.8 : 4.4, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   // Practice mode callout badge pointing to the Perfect Release Window
@@ -3127,13 +3343,18 @@ function drawShotMeter(
           ? '#FECACA'
           : '#FDE047';
 
+    ctx.font = `800 ${isCompact ? 10 : 11}px "Space Mono", "Inter", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textW = ctx.measureText(labelText).width;
+
     const pointerTargetX = mx + Math.cos(perfCenterAngle) * (radius + 17);
     const pointerTargetY = my + Math.sin(perfCenterAngle) * (radius + 17);
-    const badgeW = isCompact ? 96 : 112;
-    const badgeH = 20;
+    const badgeW = Math.max(isCompact ? 96 : 112, Math.ceil(textW) + 20);
+    const badgeH = 22;
     const rawBadgeX = mx - badgeW * 0.5;
     const badgeX = Math.max(10, Math.min(viewportWidth - badgeW - 10, rawBadgeX));
-    const badgeY = Math.max(82, my - radius - 34);
+    const badgeY = Math.max(82, my - radius - 36);
 
     ctx.strokeStyle = badgeColor;
     ctx.lineWidth = 1.5;
@@ -3147,27 +3368,33 @@ function drawShotMeter(
     ctx.strokeStyle = badgeColor;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 5);
+    roundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 5);
     ctx.fill();
     ctx.stroke();
 
-    ctx.font = `800 ${isCompact ? 10 : 11}px "Barlow Condensed", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
     ctx.fillStyle = state.isHoldingShot && inPerf ? '#030508' : badgeColor;
     ctx.fillText(labelText, badgeX + badgeW * 0.5, badgeY + badgeH * 0.5 + 0.5);
     ctx.textBaseline = 'alphabetic';
   }
 
   if (!state.isHoldingShot && state.meterFeedbackTimer > 0 && state.lastReleaseLabel) {
-    ctx.font = `800 ${isCompact ? 15 : 17}px "Barlow Condensed", sans-serif`;
+    ctx.font = `800 ${isCompact ? 12 : 13}px "Syne", "Inter", system-ui, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#030508';
-    ctx.lineWidth = isCompact ? 5.5 : 6.5;
-    ctx.strokeText(state.lastReleaseLabel, mx, my + 22);
+    ctx.textBaseline = 'middle';
+    const fbW = ctx.measureText(state.lastReleaseLabel).width + 18;
+    const fbH = 24;
+    const fbX = Math.max(10, Math.min(viewportWidth - fbW - 10, mx - fbW * 0.5));
+    const fbY = my + 12;
+    ctx.fillStyle = 'rgba(3, 5, 9, 0.95)';
+    ctx.strokeStyle = state.lastReleaseColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    roundedRectPath(ctx, fbX, fbY, fbW, fbH, 4);
+    ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = state.lastReleaseColor;
-    ctx.fillText(state.lastReleaseLabel, mx, my + 22);
+    ctx.fillText(state.lastReleaseLabel, fbX + fbW * 0.5, fbY + fbH * 0.5 + 0.5);
+    ctx.textBaseline = 'alphabetic';
   }
 
   ctx.restore();
@@ -3255,9 +3482,12 @@ function drawParticles(
       ctx.translate(p.x, p.y);
       ctx.rotate(angle);
       if (pt.glowColor) {
-        ctx.shadowColor = pt.glowColor;
-        ctx.shadowBlur = 8;
+        ctx.globalAlpha = alpha * 0.34;
+        ctx.fillStyle = pt.glowColor;
+        ctx.fillRect(-r * 2.8, -r * 0.85, r * 5.6, r * 1.7);
       }
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pt.color;
       ctx.fillRect(-r * 2.2, -r * 0.55, r * 4.4, r * 1.1);
       ctx.restore();
     } else {
@@ -3276,7 +3506,8 @@ function drawBackgroundCallout(
   viewportWidth: number,
   viewportHeight: number,
   hoopPos: Vec3,
-  c: FloatingCallout
+  c: FloatingCallout,
+  isMobilePerf = false
 ): void {
   const progress = Math.max(0, Math.min(1, 1 - c.life / c.maxLife));
   const alpha = c.life < 0.25 ? c.life / 0.25 : 1;
@@ -3312,10 +3543,12 @@ function drawBackgroundCallout(
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-  ctx.shadowBlur = 10 * distScale;
+  if (!isMobilePerf) {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+    ctx.shadowBlur = 10 * distScale;
+  }
 
-  ctx.font = `800 ${mainSize}px "Barlow Condensed", sans-serif`;
+  ctx.font = `800 ${mainSize}px "Syne", "Inter", system-ui, sans-serif`;
   ctx.strokeStyle = '#030508';
   ctx.lineWidth = isCompact ? 6 : 7.5;
   ctx.strokeText(c.text, cx, cy);
@@ -3324,8 +3557,10 @@ function drawBackgroundCallout(
 
   if (c.subText) {
     const subY = cy + subOffset;
-    ctx.shadowBlur = 6;
-    ctx.font = `700 ${subSize}px "JetBrains Mono", monospace`;
+    if (!isMobilePerf) {
+      ctx.shadowBlur = 6;
+    }
+    ctx.font = `700 ${subSize}px "Space Mono", ui-monospace, monospace`;
     ctx.strokeStyle = '#030508';
     ctx.lineWidth = isCompact ? 4 : 4.5;
     ctx.strokeText(c.subText, cx, subY);
@@ -3340,7 +3575,8 @@ function drawCallouts(
   basis: ReturnType<typeof buildCameraBasis>,
   viewportWidth: number,
   viewportHeight: number,
-  callouts: FloatingCallout[]
+  callouts: FloatingCallout[],
+  isMobilePerf = false
 ): void {
   if (callouts.length === 0) return;
   const isCompact = viewportWidth < 560;
@@ -3362,9 +3598,11 @@ function drawCallouts(
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-    ctx.shadowBlur = 8;
-    ctx.font = `800 ${isCompact ? 20 : 24}px "Barlow Condensed", sans-serif`;
+    if (!isMobilePerf) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 8;
+    }
+    ctx.font = `800 ${isCompact ? 20 : 24}px "Syne", "Inter", system-ui, sans-serif`;
     ctx.strokeStyle = '#030508';
     ctx.lineWidth = isCompact ? 6 : 7.5;
     ctx.strokeText(c.text, cx, cy);
@@ -3373,7 +3611,7 @@ function drawCallouts(
 
     if (c.subText) {
       const subY = cy + (isCompact ? 16 : 19);
-      ctx.font = `700 ${isCompact ? 11 : 13}px "JetBrains Mono", monospace`;
+      ctx.font = `700 ${isCompact ? 11 : 13}px "Space Mono", ui-monospace, monospace`;
       ctx.strokeStyle = '#030508';
       ctx.lineWidth = isCompact ? 4.5 : 5;
       ctx.strokeText(c.subText, cx, subY);

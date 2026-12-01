@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import {
+  Crosshair,
   Gauge,
   Pencil,
   RotateCcw,
@@ -21,6 +22,7 @@ interface PauseModalProps {
   hapticIntensity: HapticIntensity;
   cameraMode: CameraMode;
   shotTrajectoryEnabled: boolean;
+  shotMeterEnabled: boolean;
   displayUsername: string;
   onToggleMute: () => void;
   onChangeAudioVolume: (volume: number) => void;
@@ -28,6 +30,7 @@ interface PauseModalProps {
   onChangeHapticIntensity: (intensity: HapticIntensity) => void;
   onToggleCameraMode: () => void;
   onToggleShotTrajectory: () => void;
+  onToggleShotMeter: () => void;
   onOpenEditUsername: () => void;
   onResume: () => void;
   onRestart: () => void;
@@ -40,6 +43,36 @@ const HAPTIC_OPTIONS: { value: HapticIntensity; label: string }[] = [
   { value: 'HIGH', label: 'High' },
 ];
 
+const CAMERA_META: Record<
+  CameraMode,
+  { label: string; badge: string; detail: string; accent: boolean }
+> = {
+  FOLLOW: {
+    label: 'Follow-Cam',
+    badge: 'FOLLOW-CAM',
+    detail: 'Dynamic shooter follow',
+    accent: false,
+  },
+  PRO_STATIC: {
+    label: 'Pro-Static',
+    badge: 'PRO-STATIC',
+    detail: 'Full rack locked in view',
+    accent: true,
+  },
+  CINEMATIC_WIDE: {
+    label: 'Cinematic Wide',
+    badge: 'WIDE CAM',
+    detail: 'Broadcast half-court view',
+    accent: true,
+  },
+  HOOP_CLOSEUP: {
+    label: 'Hoop Close-up',
+    badge: 'HOOP CAM',
+    detail: 'Tight rim & net angle',
+    accent: true,
+  },
+};
+
 export const PauseModal: React.FC<PauseModalProps> = ({
   mode = 'SOLO',
   muted,
@@ -48,6 +81,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   hapticIntensity,
   cameraMode,
   shotTrajectoryEnabled,
+  shotMeterEnabled,
   displayUsername,
   onToggleMute,
   onChangeAudioVolume,
@@ -55,14 +89,17 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onChangeHapticIntensity,
   onToggleCameraMode,
   onToggleShotTrajectory,
+  onToggleShotMeter,
   onOpenEditUsername,
   onResume,
   onRestart,
   onQuitToTitle,
 }) => {
+  const isPvp = mode === 'PVP';
   const isHeatCheck = mode === 'HEAT_CHECK';
   const isPractice = mode === 'PRACTICE';
   const isFastBreak = mode === 'FAST_BREAK';
+  const effectiveMeterOn = !isPvp && shotMeterEnabled;
 
   const effectiveVolume = muted ? 0 : audioVolume;
   const sensitivityPct = Math.round(shotSensitivity * 100);
@@ -76,14 +113,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.18 }}
-      className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090E]/92 backdrop-blur-sm p-3 sm:p-4"
+      className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090E]/94 p-3 sm:p-5 overflow-y-auto overscroll-contain"
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.94, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.96, y: 8 }}
         transition={{ type: 'spring', stiffness: 380, damping: 28 }}
-        className="w-full max-w-sm max-h-[calc(100vh-1.5rem)] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-6 text-center shadow-2xl"
+        className="w-full max-w-sm md:max-w-xl max-h-[calc(100dvh-1.5rem)] overflow-y-auto overscroll-contain bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-6 my-auto text-center shadow-2xl"
       >
         <div className="font-mono text-[10px] font-bold uppercase tracking-[0.15em] text-[#00ffaa] mb-1">
           Contest Timeout
@@ -101,7 +138,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           Press Esc to return to the hardwood.
         </p>
 
-        <div className="space-y-2 mb-4 text-left">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 mb-4 text-left">
           {/* Audio Volume Slider (0-100%) */}
           <div
             className={`w-full px-3.5 py-2.5 rounded-[2px] border transition-colors ${
@@ -253,7 +290,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                     type="button"
                     onClick={() => onChangeHapticIntensity(opt.value)}
                     aria-pressed={active}
-                    className={`min-h-[40px] px-2 py-1.5 rounded-[2px] border font-mono text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#00ffaa] ${
+                    className={`min-h-[44px] px-2 py-1.5 rounded-[2px] border font-mono text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#00ffaa] ${
                       active
                         ? 'bg-[#00ffaa] border-[#00ffaa] text-[#05070B]'
                         : 'bg-[#141824] border-white/30 text-[#FFFFFF] hover:border-white/60'
@@ -267,40 +304,93 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           </div>
 
           {/* Camera Angle */}
+          {(() => {
+            const camMeta = CAMERA_META[cameraMode] ?? CAMERA_META.FOLLOW;
+            return (
+              <button
+                type="button"
+                onClick={onToggleCameraMode}
+                aria-label={`Cycle camera angle (current: ${camMeta.label})`}
+                className={`w-full min-h-[46px] flex items-center justify-between px-3.5 py-2 rounded-[2px] border text-xs font-bold transition-colors cursor-pointer ${
+                  camMeta.accent
+                    ? 'bg-[#05070B] border-[#FDE047]/80 text-[#FFFFFF] hover:border-[#FDE047]'
+                    : 'bg-[#05070B] border-[#00ffaa]/75 text-[#FFFFFF] hover:border-[#00ffaa]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 text-left min-w-0">
+                  <Video
+                    className={`w-4 h-4 shrink-0 ${
+                      camMeta.accent ? 'text-[#FEF08A]' : 'text-[#00ffaa]'
+                    }`}
+                  />
+                  <span className="min-w-0">
+                    <span className="block leading-tight text-[#FFFFFF]">Camera Angle</span>
+                    <span className="block font-mono text-[10px] font-medium text-[#F8FAFC] mt-0.5 truncate">
+                      {camMeta.detail}
+                    </span>
+                  </span>
+                </span>
+                <span
+                  className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-[2px] border shrink-0 ml-2 whitespace-nowrap ${
+                    camMeta.accent
+                      ? 'bg-[#1F1804] border-[#FDE047]/70 text-[#FEF08A]'
+                      : 'bg-[#04241B] border-[#00ffaa]/65 text-[#A7F3D0]'
+                  }`}
+                >
+                  {camMeta.badge}
+                </span>
+              </button>
+            );
+          })()}
+
+          {/* Shot Timing Meter */}
           <button
             type="button"
-            onClick={onToggleCameraMode}
-            aria-pressed={cameraMode === 'PRO_STATIC'}
-            aria-label={`Switch camera angle (current: ${cameraMode === 'PRO_STATIC' ? 'Pro-Static' : 'Follow-Cam'})`}
-            className={`w-full min-h-[46px] flex items-center justify-between px-3.5 py-2 rounded-[2px] border text-xs font-bold transition-colors cursor-pointer ${
-              cameraMode === 'PRO_STATIC'
-                ? 'bg-[#05070B] border-[#FDE047]/80 text-[#FFFFFF] hover:border-[#FDE047]'
-                : 'bg-[#05070B] border-[#00ffaa]/75 text-[#FFFFFF] hover:border-[#00ffaa]'
+            disabled={isPvp}
+            onClick={onToggleShotMeter}
+            aria-pressed={effectiveMeterOn}
+            aria-label={
+              isPvp
+                ? 'Shot timing meter disabled in Online PVP'
+                : effectiveMeterOn
+                  ? 'Hide shot timing meter'
+                  : 'Show shot timing meter'
+            }
+            className={`w-full min-h-[46px] flex items-center justify-between px-3.5 py-2 rounded-[2px] border text-xs font-bold transition-colors ${
+              isPvp
+                ? 'bg-[#05070B] border-white/25 text-[#FFFFFF] opacity-80 cursor-not-allowed'
+                : effectiveMeterOn
+                  ? 'bg-[#05070B] border-[#00ffaa]/80 text-[#FFFFFF] hover:border-[#00ffaa] cursor-pointer'
+                  : 'bg-[#05070B] border-white/30 text-[#FFFFFF] hover:border-white/55 cursor-pointer'
             }`}
           >
             <span className="flex items-center gap-2.5 text-left min-w-0">
-              <Video
+              <Crosshair
                 className={`w-4 h-4 shrink-0 ${
-                  cameraMode === 'PRO_STATIC' ? 'text-[#FEF08A]' : 'text-[#00ffaa]'
+                  effectiveMeterOn ? 'text-[#00ffaa]' : 'text-[#F8FAFC]'
                 }`}
               />
               <span className="min-w-0">
-                <span className="block leading-tight text-[#FFFFFF]">Camera Angle</span>
+                <span className="block leading-tight text-[#FFFFFF]">Shot Timing Meter</span>
                 <span className="block font-mono text-[10px] font-medium text-[#F8FAFC] mt-0.5 truncate">
-                  {cameraMode === 'PRO_STATIC'
-                    ? 'Full rack locked in view'
-                    : 'Dynamic shooter follow'}
+                  {isPvp
+                    ? 'Off in Online PVP for difficulty'
+                    : effectiveMeterOn
+                      ? 'Arc gauge shown · off in PVP'
+                      : 'Hidden · read jump release'}
                 </span>
               </span>
             </span>
             <span
               className={`font-mono text-[11px] font-bold px-2 py-0.5 rounded-[2px] border shrink-0 ml-2 whitespace-nowrap ${
-                cameraMode === 'PRO_STATIC'
-                  ? 'bg-[#1F1804] border-[#FDE047]/70 text-[#FEF08A]'
-                  : 'bg-[#04241B] border-[#00ffaa]/65 text-[#A7F3D0]'
+                isPvp
+                  ? 'bg-[#240A0E] border-[#FCA5A5]/65 text-[#FEE2E2]'
+                  : effectiveMeterOn
+                    ? 'bg-[#04241B] border-[#00ffaa]/65 text-[#A7F3D0]'
+                    : 'bg-[#141824] border-white/30 text-[#FFFFFF]'
               }`}
             >
-              {cameraMode === 'PRO_STATIC' ? 'PRO-STATIC' : 'FOLLOW-CAM'}
+              {isPvp ? 'PVP OFF' : effectiveMeterOn ? 'ON' : 'OFF'}
             </span>
           </button>
 
@@ -350,7 +440,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onOpenEditUsername}
-            className="w-full min-h-[44px] flex items-center justify-between px-3.5 py-2 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-xs font-bold text-[#FFFFFF] transition-colors cursor-pointer"
+            className="md:col-span-2 w-full min-h-[44px] flex items-center justify-between px-3.5 py-2 rounded-[2px] bg-[#05070B] border border-white/30 hover:border-[#00ffaa] text-xs font-bold text-[#FFFFFF] transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2 text-[#FFFFFF] min-w-0">
               <Pencil className="w-3.5 h-3.5 text-[#00ffaa] shrink-0" />
@@ -366,30 +456,32 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <button
             type="button"
             onClick={onResume}
-            className="w-full min-h-[46px] py-2.5 px-4 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-sans text-sm sm:text-base font-extrabold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full min-h-[48px] py-2.5 px-4 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] text-[#05070B] font-sans text-sm sm:text-base font-extrabold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
           >
             Resume
           </button>
-          <button
-            type="button"
-            onClick={onRestart}
-            className="w-full min-h-[44px] py-2.5 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {isFastBreak
-              ? 'Restart Fast-Break'
-              : isHeatCheck
-                ? 'Restart Heat Check'
-                : isPractice
-                  ? 'Restart Practice'
-                  : 'Restart Contest'}
-          </button>
-          <button
-            type="button"
-            onClick={onQuitToTitle}
-            className="w-full min-h-[42px] py-2 rounded-[2px] bg-[#05070B] border border-white/25 text-[#FFFFFF] hover:border-[#00ffaa] hover:text-[#00ffaa] font-mono text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Back to Title
-          </button>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onRestart}
+              className="w-full min-h-[44px] py-2.5 rounded-[2px] bg-[#141824] hover:bg-[#1E2434] border border-white/35 text-[#FFFFFF] font-mono text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isFastBreak
+                ? 'Restart Fast-Break'
+                : isHeatCheck
+                  ? 'Restart Heat Check'
+                  : isPractice
+                    ? 'Restart Practice'
+                    : 'Restart Contest'}
+            </button>
+            <button
+              type="button"
+              onClick={onQuitToTitle}
+              className="w-full min-h-[44px] py-2 rounded-[2px] bg-[#05070B] border border-white/25 text-[#FFFFFF] hover:border-[#00ffaa] hover:text-[#00ffaa] font-mono text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap"
+            >
+              Back to Title
+            </button>
+          </div>
         </div>
       </motion.div>
     </motion.div>

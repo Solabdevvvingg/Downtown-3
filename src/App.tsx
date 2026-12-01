@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'motion/react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { Clock, Swords, X } from 'lucide-react';
 import { AuthPage } from './components/AuthPage';
+import { AvatarCustomiseModal } from './components/AvatarCustomiseModal';
+import { CareerMilestonesModal } from './components/CareerMilestonesModal';
 import { CourtLockerModal } from './components/CourtLockerModal';
 import { CrowdReactionOverlay } from './components/CrowdReactionOverlay';
 import { EditUsernameModal } from './components/EditUsernameModal';
@@ -46,6 +48,7 @@ import {
   getEffectiveDifficulty,
   getRackBallCount,
   getSlotIndex,
+  getStreakScoringBonus,
   HOOP_POS,
   isMoneyBallSlot,
   METER_PERFECT_CENTER,
@@ -53,6 +56,7 @@ import {
   RACK_CONFIGS,
   RACKS_COUNT,
   STAMINA_EXHAUSTED_THRESHOLD,
+  STAMINA_LOW_THRESHOLD,
 } from './game/constants';
 import { getBallSkinConfig, isBallSkinUnlocked } from './game/ballSkins';
 import { isCourtUnlocked } from './game/courts';
@@ -75,12 +79,16 @@ import {
 import { computeShotLaunch, stepBallPhysics } from './game/physics';
 import { CameraRig } from './game/projection';
 import { OpponentShotEvent, pvpClient } from './game/pvpClient';
-import { renderArena, RenderState } from './game/renderer';
+import { renderArena, renderArenaHudOverlay, RenderState } from './game/renderer';
+import { ThreeCourtEngine } from './game/three/courtScene';
 import {
+  appendRecentContestScore,
   createEmptyCareerStats,
   loadAudioMuted,
   loadAudioVolume,
+  loadAvatarCustomisation,
   loadCameraMode,
+  loadCameraShakeIntensity,
   loadCareerStats,
   loadGuestName,
   loadHapticIntensity,
@@ -90,13 +98,17 @@ import {
   loadRivalries,
   loadSelectedBallSkin,
   loadSelectedCourt,
+  loadShotMeterEnabled,
   loadShotSensitivity,
   loadShotTrajectoryEnabled,
   LONG_AWAY_THRESHOLD_MS,
+  normalizeAvatarCustomisation,
   normalizeOpponentKey,
   saveAudioMuted,
   saveAudioVolume,
+  saveAvatarCustomisation,
   saveCameraMode,
+  saveCameraShakeIntensity,
   saveCareerStats,
   saveGuestName,
   saveHapticIntensity,
@@ -106,15 +118,18 @@ import {
   saveRivalries,
   saveSelectedBallSkin,
   saveSelectedCourt,
+  saveShotMeterEnabled,
   saveShotSensitivity,
   saveShotTrajectoryEnabled,
 } from './game/storage';
 import {
   ActiveBall,
+  AvatarCustomisation,
   BallSkinId,
   BallSlotRecord,
   CameraMode,
   CareerStats,
+  CelebrationPoseId,
   ContestHighlight,
   CourtThemeId,
   CrowdReactionOverlayData,
@@ -161,6 +176,14 @@ function createInitialBallsRecord(moneyRack: number): BallSlotRecord[] {
   }
   return list;
 }
+
+const CELEBRATION_POSE_POOL: CelebrationPoseId[] = [
+  'THREE_GOGGLES',
+  'ICE_IN_VEINS',
+  'FIST_PUMP',
+  'BOW_ARROW',
+  'FLEX_CROWN',
+];
 
 interface EngineState {
   mode: GameMode;
@@ -219,6 +242,9 @@ interface EngineState {
   consecutivePerfectShots: number;
   secondWindCount: number;
   secondWindFlashTimer: number;
+  lowStaminaMakeStreak: number;
+  clutchRecoveryFlashTimer: number;
+  lastClutchRecoveryAmount: number;
   shotChart: ShotChartEntry[];
   gatherBuffered: boolean;
   gatherAmount: number;
@@ -237,6 +263,10 @@ interface EngineState {
   lastTimingQuality: TimingQuality | null;
   hasShotAnyBall: boolean;
   shooterLabelAlpha: number;
+  celebrationPose: CelebrationPoseId | null;
+  celebrationTimer: number;
+  celebrationDuration: number;
+  lastCelebrationIdx: number;
 
   // Heat Check dynamic hoop state
   hoopPos: Vec3;
@@ -271,6 +301,7 @@ interface EngineState {
   windShiftTimer: number;
   courtTheme: CourtThemeId;
   ballSkin: BallSkinId;
+  avatarCustomisation: AvatarCustomisation;
   shooterDisplayName: string;
   bestContestHighlight: ContestHighlight | null;
   lastHighlight: ContestHighlight | null;
@@ -283,8 +314,10 @@ interface EngineState {
   instantReplayEnabled: boolean;
   cameraMode: CameraMode;
   shotTrajectoryEnabled: boolean;
+  shotMeterEnabled: boolean;
   shotSensitivity: number;
   hapticIntensity: HapticIntensity;
+  cameraShakeIntensity: number;
   lastShotTrajectory: ShotTrajectoryArc | null;
   perfectZoneHapticFired: boolean;
   sessionBestScore: number;
@@ -365,6 +398,30 @@ function computePvpIntroCamera(elapsedSec: number): CameraRig {
     },
     focalLength: catmullRomScalar(k0.focal, k1.focal, k2.focal, k3.focal, u),
   };
+}
+
+function rotateFacingToward(
+  facing: { x: number; y: number },
+  targetX: number,
+  targetY: number,
+  rate: number,
+  dt: number
+): void {
+  const tLen = Math.hypot(targetX, targetY);
+  if (tLen < 0.0001) return;
+  const curAngle = Math.atan2(facing.y, facing.x);
+  const targetAngle = Math.atan2(targetY / tLen, targetX / tLen);
+  let delta = targetAngle - curAngle;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  // Break exact 180-degree pivots deterministically so the player spins smoothly around
+  if (Math.abs(Math.abs(delta) - Math.PI) < 0.002) {
+    delta = Math.PI;
+  }
+  const step = delta * (1 - Math.exp(-rate * dt));
+  const nextAngle = curAngle + step;
+  facing.x = Math.cos(nextAngle);
+  facing.y = Math.sin(nextAngle);
 }
 
 function buildServerProfileStats(career: CareerStats) {
@@ -570,6 +627,9 @@ function buildHudSnapshot(e: EngineState): HudSnapshot {
     consecutivePerfectShots: e.consecutivePerfectShots,
     secondWindCount: e.secondWindCount,
     secondWindActive: e.secondWindFlashTimer > 0,
+    lowStaminaMakeStreak: e.lowStaminaMakeStreak,
+    clutchRecoveryActive: e.clutchRecoveryFlashTimer > 0,
+    clutchRecoveryAmount: e.lastClutchRecoveryAmount,
     shotChart: e.shotChart.map((s) => ({ ...s })),
     staminaEfficiency: {
       efficiencyPct,
@@ -582,6 +642,7 @@ function buildHudSnapshot(e: EngineState): HudSnapshot {
     },
     courtTheme: e.courtTheme,
     ballSkin: e.ballSkin,
+    avatarCustomisation: { ...e.avatarCustomisation },
     contestHighlight: e.bestContestHighlight,
     lastHighlight: e.lastHighlight,
     rivalries: Object.values(e.rivalries).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt),
@@ -611,14 +672,29 @@ function buildHudSnapshot(e: EngineState): HudSnapshot {
     instantReplayPoints: 0,
     cameraMode: e.cameraMode,
     shotTrajectoryEnabled: e.shotTrajectoryEnabled,
+    shotMeterEnabled: e.shotMeterEnabled,
     audioVolume: soundEngine.getVolume(),
     shotSensitivity: e.shotSensitivity,
     hapticIntensity: e.hapticIntensity,
+    cameraShakeIntensity: e.cameraShakeIntensity,
   };
 }
 
 export default function App() {
+  const threeMountRef = useRef<HTMLDivElement | null>(null);
+  const threeEngineRef = useRef<ThreeCourtEngine | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasCtxCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+  } | null>(null);
+  const canvasMetricsRef = useRef<{
+    width: number;
+    height: number;
+    dpr: number;
+    isMobileTouch: boolean;
+  }>({ width: 0, height: 0, dpr: 1, isMobileTouch: false });
+  const isMobilePerfRef = useRef(false);
   const activeShotPointerIdRef = useRef<number | null>(null);
   const initialCareer = useRef<CareerStats>(loadCareerStats());
   const initialRivalries = useRef<Record<string, RivalryRecord>>(loadRivalries());
@@ -637,13 +713,16 @@ export default function App() {
   );
 
   const initialGuestName = useRef<string>(loadGuestName());
+  const initialAvatarCustomisation = useRef<AvatarCustomisation>(loadAvatarCustomisation());
   const initialInstantReplay = useRef<boolean>(loadInstantReplayEnabled());
   const initialCameraMode = useRef<CameraMode>(loadCameraMode());
   const initialShotTrajectory = useRef<boolean>(loadShotTrajectoryEnabled());
+  const initialShotMeter = useRef<boolean>(loadShotMeterEnabled());
   const initialAudioVolume = useRef<number>(loadAudioVolume());
   const initialAudioMuted = useRef<boolean>(loadAudioMuted());
   const initialShotSensitivity = useRef<number>(loadShotSensitivity());
   const initialHapticIntensity = useRef<HapticIntensity>(loadHapticIntensity());
+  const initialCameraShake = useRef<number>(loadCameraShakeIntensity());
   const initialVisitReasonRef = useRef<'FIRST_VISIT' | 'LONG_AWAY' | null>(
     (() => {
       const last = loadLastVisitAt();
@@ -691,6 +770,10 @@ export default function App() {
   const showLeaguesModalRef = useRef(false);
   const [showFriendsModal, setShowFriendsModal] = useState(false);
   const showFriendsModalRef = useRef(false);
+  const [showMilestonesModal, setShowMilestonesModal] = useState(false);
+  const showMilestonesModalRef = useRef(false);
+  const [showCustomiseModal, setShowCustomiseModal] = useState(false);
+  const showCustomiseModalRef = useRef(false);
   const [showSettingsPage, setShowSettingsPage] = useState(false);
   const showSettingsPageRef = useRef(false);
   const [friendships, setFriendships] = useState<FriendshipRecord[]>([]);
@@ -761,6 +844,14 @@ export default function App() {
   useEffect(() => {
     showFriendsModalRef.current = showFriendsModal;
   }, [showFriendsModal]);
+
+  useEffect(() => {
+    showMilestonesModalRef.current = showMilestonesModal;
+  }, [showMilestonesModal]);
+
+  useEffect(() => {
+    showCustomiseModalRef.current = showCustomiseModal;
+  }, [showCustomiseModal]);
 
   useEffect(() => {
     showSettingsPageRef.current = showSettingsPage;
@@ -848,6 +939,9 @@ export default function App() {
     consecutivePerfectShots: 0,
     secondWindCount: 0,
     secondWindFlashTimer: 0,
+    lowStaminaMakeStreak: 0,
+    clutchRecoveryFlashTimer: 0,
+    lastClutchRecoveryAmount: 0,
     shotChart: [],
     gatherBuffered: false,
     gatherAmount: 0,
@@ -866,6 +960,10 @@ export default function App() {
     lastTimingQuality: null,
     hasShotAnyBall: false,
     shooterLabelAlpha: 1,
+    celebrationPose: null,
+    celebrationTimer: 0,
+    celebrationDuration: 1.35,
+    lastCelebrationIdx: -1,
 
     hoopPos: { ...HOOP_POS },
     hoopTargetPos: { ...HOOP_POS },
@@ -899,6 +997,7 @@ export default function App() {
     windShiftTimer: 6.0,
     courtTheme: initialCourt.current,
     ballSkin: initialBallSkin.current,
+    avatarCustomisation: { ...initialAvatarCustomisation.current },
     shooterDisplayName: initialGuestName.current,
     bestContestHighlight: null,
     lastHighlight: initialHighlight.current,
@@ -911,8 +1010,10 @@ export default function App() {
     instantReplayEnabled: initialInstantReplay.current,
     cameraMode: initialCameraMode.current,
     shotTrajectoryEnabled: initialShotTrajectory.current,
+    shotMeterEnabled: initialShotMeter.current,
     shotSensitivity: initialShotSensitivity.current,
     hapticIntensity: initialHapticIntensity.current,
+    cameraShakeIntensity: initialCameraShake.current,
     lastShotTrajectory: null,
     perfectZoneHapticFired: false,
     sessionBestScore: 0,
@@ -980,6 +1081,7 @@ export default function App() {
         bestFastBreakMs: profile.bestFastBreakMs ?? 0,
         bestFastBreakSplitsMs: profile.bestFastBreakSplitsMs ?? [0, 0, 0, 0, 0],
         fastBreakContests: profile.fastBreakContests ?? 0,
+        recentScores: [],
       });
       e.career = merged;
       if (e.phase === 'TITLE') {
@@ -1353,6 +1455,9 @@ export default function App() {
     e.consecutivePerfectShots = 0;
     e.secondWindCount = 0;
     e.secondWindFlashTimer = 0;
+    e.lowStaminaMakeStreak = 0;
+    e.clutchRecoveryFlashTimer = 0;
+    e.lastClutchRecoveryAmount = 0;
     e.shotChart = [];
     e.gatherBuffered = false;
     e.gatherAmount = 0;
@@ -1369,6 +1474,9 @@ export default function App() {
     e.lastTimingQuality = null;
     e.hasShotAnyBall = false;
     e.shooterLabelAlpha = 1;
+    e.celebrationPose = null;
+    e.celebrationTimer = 0;
+    e.celebrationDuration = 1.35;
     e.contestShootingClosed = false;
     e.finishGraceTimer = 0;
     e.bestContestHighlight = null;
@@ -1496,11 +1604,14 @@ export default function App() {
         : shotStreak >= 6
           ? 1.08
           : 0.9;
-    const rate = skinCfg.alwaysTrail ? (shotStreak >= 6 ? 135 : 95) : shotStreak >= 6 ? 130 : 95;
-    const count = Math.min(4, Math.max(1, Math.round(dt * rate)));
+    const isMobilePerf = isMobilePerfRef.current;
+    const baseRate = skinCfg.alwaysTrail ? (shotStreak >= 6 ? 135 : 95) : shotStreak >= 6 ? 130 : 95;
+    const rate = isMobilePerf ? Math.round(baseRate * 0.65) : baseRate;
+    const count = Math.min(isMobilePerf ? 3 : 4, Math.max(1, Math.round(dt * rate)));
+    const particleCap = isMobilePerf ? 160 : 420;
 
     // Keep total active particles bounded for smooth frame pacing
-    while (e.particles.length + count > 420) {
+    while (e.particles.length + count > particleCap) {
       const oldestTrailIdx = e.particles.findIndex((p) => p.isTrail);
       if (oldestTrailIdx >= 0) {
         e.particles.splice(oldestTrailIdx, 1);
@@ -1610,14 +1721,17 @@ export default function App() {
     e.crowdHypeTimer = duration;
     e.crowdHypeDuration = duration;
 
+    const isMobilePerf = isMobilePerfRef.current;
     // Trim oldest particles if approaching cap so celebration bursts always render cleanly
-    while (e.particles.length > 460) {
+    const trimThreshold = isMobilePerf ? 180 : 460;
+    while (e.particles.length > trimThreshold) {
       e.particles.shift();
     }
 
     // 1. Rim-area golden spark explosion anchored at current hoopPos
     const sparkPalette = ['#FEF08A', '#FDE047', '#F59E0B', '#F9631C', '#F4EFE6'];
-    for (let i = 0; i < 24; i++) {
+    const rimSparkCount = isMobilePerf ? 14 : 24;
+    for (let i = 0; i < rimSparkCount; i++) {
       const angle = Math.random() * Math.PI * 2;
       const spd = 7.5 + Math.random() * 8.5;
       const life = 0.65 + Math.random() * 0.45;
@@ -1642,7 +1756,8 @@ export default function App() {
 
     // 2. Tumbling stadium confetti shower across the court/hoop vista
     const confettiPalette = ['#FDE047', '#F59E0B', '#F9631C', '#F4EFE6', '#34D399', '#38BDF8'];
-    for (let i = 0; i < 54; i++) {
+    const confettiCount = isMobilePerf ? 26 : 54;
+    for (let i = 0; i < confettiCount; i++) {
       const life = 1.85 + Math.random() * 0.85;
       e.particles.push({
         x: (Math.random() - 0.5) * 24,
@@ -1665,8 +1780,9 @@ export default function App() {
     }
 
     // 3. Baseline pyro spark fountains flanking the court
+    const pyroCount = isMobilePerf ? 6 : 12;
     [-13.5, 13.5].forEach((sideX) => {
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < pyroCount; i++) {
         const life = 0.85 + Math.random() * 0.45;
         e.particles.push({
           x: sideX + (Math.random() - 0.5) * 1.1,
@@ -1688,7 +1804,8 @@ export default function App() {
     });
 
     // 4. Instant paparazzi flashbulb salvo across the stands
-    for (let i = 0; i < 12; i++) {
+    const flashCount = isMobilePerf ? 6 : 12;
+    for (let i = 0; i < flashCount; i++) {
       e.flashbulbs.push({
         x: 0.05 + Math.random() * 0.9,
         y: 0.14 + Math.random() * 0.27,
@@ -1853,6 +1970,7 @@ export default function App() {
               e.career.contestsPlayed += 1;
               e.career.totalBestStreakSum += contestBestStreak;
               e.career.streakTrackedContests += 1;
+              appendRecentContestScore(e.career, me?.score ?? e.score, 'PVP');
               if (match.isTie) {
                 e.career.pvpDraws += 1;
               } else if (match.winnerId === e.myPlayerId) {
@@ -2121,6 +2239,16 @@ export default function App() {
     [syncHud]
   );
 
+  const handleChangeCameraShakeIntensity = useCallback(
+    (intensity: number) => {
+      const clamped = Math.max(0, Math.min(150, Math.round(intensity / 5) * 5));
+      engineRef.current.cameraShakeIntensity = clamped;
+      saveCameraShakeIntensity(clamped);
+      syncHud();
+    },
+    [syncHud]
+  );
+
   const handleSelectCourt = useCallback(
     (theme: CourtThemeId) => {
       const e = engineRef.current;
@@ -2198,15 +2326,34 @@ export default function App() {
   );
 
   const handleToggleCameraMode = useCallback(() => {
-    const nextMode: CameraMode =
-      engineRef.current.cameraMode === 'PRO_STATIC' ? 'FOLLOW' : 'PRO_STATIC';
+    const order: CameraMode[] = ['FOLLOW', 'PRO_STATIC', 'CINEMATIC_WIDE', 'HOOP_CLOSEUP'];
+    const currentIdx = order.indexOf(engineRef.current.cameraMode);
+    const nextMode = order[(currentIdx + 1) % order.length];
     handleSetCameraMode(nextMode);
   }, [handleSetCameraMode]);
+
+  const handleChangeAvatarCustomisation = useCallback(
+    (next: AvatarCustomisation) => {
+      const e = engineRef.current;
+      const normalized = normalizeAvatarCustomisation(next);
+      saveAvatarCustomisation(normalized);
+      e.avatarCustomisation = normalized;
+      syncHud();
+    },
+    [syncHud]
+  );
 
   const handleToggleShotTrajectory = useCallback(() => {
     const e = engineRef.current;
     e.shotTrajectoryEnabled = !e.shotTrajectoryEnabled;
     saveShotTrajectoryEnabled(e.shotTrajectoryEnabled);
+    syncHud();
+  }, [syncHud]);
+
+  const handleToggleShotMeter = useCallback(() => {
+    const e = engineRef.current;
+    e.shotMeterEnabled = !e.shotMeterEnabled;
+    saveShotMeterEnabled(e.shotMeterEnabled);
     syncHud();
   }, [syncHud]);
 
@@ -2227,8 +2374,14 @@ export default function App() {
     e.cameraMode = 'FOLLOW';
     saveCameraMode('FOLLOW');
 
+    e.cameraShakeIntensity = 100;
+    saveCameraShakeIntensity(100);
+
     e.shotTrajectoryEnabled = false;
     saveShotTrajectoryEnabled(false);
+
+    e.shotMeterEnabled = true;
+    saveShotMeterEnabled(true);
 
     e.instantReplayEnabled = true;
     saveInstantReplayEnabled(true);
@@ -2261,10 +2414,6 @@ export default function App() {
     syncHud();
   }, [syncHud]);
 
-  const handleSkipInstantReplay = useCallback(() => {
-    setActiveHighlight(null);
-  }, []);
-
   const handleQuitToTitle = useCallback(() => {
     const e = engineRef.current;
     setActiveHighlight(null);
@@ -2278,6 +2427,8 @@ export default function App() {
     e.gatherBuffered = false;
     e.isMovingToRack = false;
     e.runBlend = 0;
+    e.celebrationPose = null;
+    e.celebrationTimer = 0;
     e.hoopPos = { ...HOOP_POS };
     e.hoopTargetPos = { ...HOOP_POS };
     e.activeBalls = [];
@@ -2325,6 +2476,8 @@ export default function App() {
     e.isHoldingShot = true;
     e.meterValue = 0;
     e.followThroughAmount = 0;
+    e.celebrationTimer = 0;
+    e.celebrationPose = null;
   }, []);
 
   const releaseShot = useCallback(() => {
@@ -2378,7 +2531,7 @@ export default function App() {
           : launch.timingQuality === 'MAKE'
             ? 2.2
             : 3.5;
-    e.shooterVelZ = 8.65;
+    e.shooterVelZ = 9.2;
     e.landingSquat = 0;
     e.ballPickupTimer = 0;
     e.stamina = e.mode === 'PRACTICE' ? 100 : Math.max(0, e.stamina - shotStaminaCost);
@@ -2458,6 +2611,7 @@ export default function App() {
       isMoney: slot.isMoney,
       multiplierAtRelease: e.multiplier,
       streakAtRelease: e.streak,
+      staminaAtRelease: e.stamina,
       difficultyLevelAtRelease: diff.level,
       timingQualityAtRelease: recordedTiming,
       isBuzzerBeater:
@@ -2661,12 +2815,23 @@ export default function App() {
         e.mode === 'PRACTICE';
 
       if (ev.code === 'Escape' || ev.code === 'KeyP') {
+        if (ev.code === 'Escape' && showCustomiseModalRef.current) {
+          ev.preventDefault();
+          setShowCustomiseModal(false);
+          return;
+        }
+        if (ev.code === 'Escape' && showMilestonesModalRef.current) {
+          ev.preventDefault();
+          setShowMilestonesModal(false);
+          return;
+        }
         if (
           ev.code === 'Escape' &&
           showSettingsPageRef.current &&
           !showAuthOverlayRef.current &&
           !showEditUsernameRef.current &&
-          !showCourtLockerRef.current
+          !showCourtLockerRef.current &&
+          !showCustomiseModalRef.current
         ) {
           ev.preventDefault();
           setShowSettingsPage(false);
@@ -2688,6 +2853,8 @@ export default function App() {
         !showCourtLockerRef.current &&
         !showLeaguesModalRef.current &&
         !showFriendsModalRef.current &&
+        !showMilestonesModalRef.current &&
+        !showCustomiseModalRef.current &&
         !showSettingsPageRef.current &&
         !activeHighlightRef.current &&
         e.phase === 'TITLE' &&
@@ -2811,6 +2978,7 @@ export default function App() {
     window.addEventListener('pagehide', onBlur);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('touchstart', onFirstGestureUnlock, { passive: true, capture: true });
+    window.addEventListener('touchend', onFirstGestureUnlock, { passive: true, capture: true });
     window.addEventListener('pointerdown', onFirstGestureUnlock, { passive: true, capture: true });
     return () => {
       window.removeEventListener('keydown', onKeyDown);
@@ -2819,15 +2987,84 @@ export default function App() {
       window.removeEventListener('pagehide', onBlur);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('touchstart', onFirstGestureUnlock, { capture: true });
+      window.removeEventListener('touchend', onFirstGestureUnlock, { capture: true });
       window.removeEventListener('pointerdown', onFirstGestureUnlock, { capture: true });
     };
   }, [beginShotGather, handlePause, handleToggleMute, releaseShot, startLocalContest, syncHud]);
+
+  // Cache canvas dimensions, DPR, and mobile/tablet perf tier outside the 60fps loop
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const coarseMq =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(pointer: coarse)') : null;
+
+    const updateMetrics = () => {
+      const target = canvasRef.current;
+      if (!target) return;
+      const width = target.clientWidth || window.innerWidth;
+      const height = target.clientHeight || window.innerHeight;
+      const coarse = coarseMq ? coarseMq.matches : false;
+      const hasTouch = (navigator.maxTouchPoints ?? 0) > 0;
+      const isMobileTouch = width < 900 || coarse || (hasTouch && width < 1366);
+      const dpr = Math.min(window.devicePixelRatio || 1, isMobileTouch ? 1.5 : 2);
+      canvasMetricsRef.current = { width, height, dpr, isMobileTouch };
+      isMobilePerfRef.current = isMobileTouch;
+
+      const targetW = Math.max(1, Math.round(width * dpr));
+      const targetH = Math.max(1, Math.round(height * dpr));
+      if (target.width !== targetW || target.height !== targetH) {
+        target.width = targetW;
+        target.height = targetH;
+      }
+    };
+
+    updateMetrics();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateMetrics);
+      ro.observe(canvas);
+      if (canvas.parentElement) {
+        ro.observe(canvas.parentElement);
+      }
+    }
+    window.addEventListener('resize', updateMetrics, { passive: true });
+    window.addEventListener('orientationchange', updateMetrics, { passive: true });
+    window.visualViewport?.addEventListener('resize', updateMetrics, { passive: true });
+    coarseMq?.addEventListener?.('change', updateMetrics);
+
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateMetrics);
+      window.removeEventListener('orientationchange', updateMetrics);
+      window.visualViewport?.removeEventListener('resize', updateMetrics);
+      coarseMq?.removeEventListener?.('change', updateMetrics);
+    };
+  }, []);
+
+  // Initialize isolated Three.js WebGL court renderer cleanly outside React HUD re-renders
+  useEffect(() => {
+    const mount = threeMountRef.current;
+    if (!mount) return;
+    let engine: ThreeCourtEngine | null = null;
+    try {
+      engine = new ThreeCourtEngine(mount, isMobilePerfRef.current);
+      threeEngineRef.current = engine;
+    } catch {
+      threeEngineRef.current = null;
+    }
+    return () => {
+      threeEngineRef.current = null;
+      engine?.dispose();
+    };
+  }, []);
 
   // Main 60fps simulation & render loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
     let hudTimer = 0;
+    let flareSparkTimer = 0;
 
     const loop = (now: number) => {
       const rawDt = (now - lastTime) / 1000;
@@ -2838,21 +3075,35 @@ export default function App() {
       const e = engineRef.current;
 
       if (canvas) {
-        const rect = canvas.getBoundingClientRect();
-        const isMobileTouch =
-          rect.width < 900 ||
-          (typeof window.matchMedia === 'function' &&
-            window.matchMedia('(pointer: coarse)').matches);
-        const maxDpr = isMobileTouch ? 1.75 : 2;
-        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-        const targetW = Math.max(1, Math.round(rect.width * dpr));
-        const targetH = Math.max(1, Math.round(rect.height * dpr));
+        let metrics = canvasMetricsRef.current;
+        if (metrics.width <= 0 || metrics.height <= 0) {
+          const w = canvas.clientWidth || window.innerWidth;
+          const h = canvas.clientHeight || window.innerHeight;
+          const isMobileTouch = w < 900 || (navigator.maxTouchPoints ?? 0) > 0;
+          const dpr = Math.min(window.devicePixelRatio || 1, isMobileTouch ? 1.5 : 2);
+          metrics = { width: w, height: h, dpr, isMobileTouch };
+          canvasMetricsRef.current = metrics;
+          isMobilePerfRef.current = isMobileTouch;
+        }
+        const { width: viewW, height: viewH, dpr, isMobileTouch } = metrics;
+        const targetW = Math.max(1, Math.round(viewW * dpr));
+        const targetH = Math.max(1, Math.round(viewH * dpr));
         if (canvas.width !== targetW || canvas.height !== targetH) {
           canvas.width = targetW;
           canvas.height = targetH;
         }
 
-        const ctx = canvas.getContext('2d');
+        let ctx: CanvasRenderingContext2D | null = null;
+        if (canvasCtxCacheRef.current && canvasCtxCacheRef.current.canvas === canvas) {
+          ctx = canvasCtxCacheRef.current.ctx;
+        } else {
+          ctx =
+            canvas.getContext('2d', { alpha: true, desynchronized: true }) ??
+            canvas.getContext('2d');
+          if (ctx) {
+            canvasCtxCacheRef.current = { canvas, ctx };
+          }
+        }
         if (ctx) {
           e.clockTime += dt;
 
@@ -2954,6 +3205,8 @@ export default function App() {
             e.shooterAnimState = 'DRIBBLING';
             e.dribbleBlend = 1;
             e.stamina = 100;
+            e.lowStaminaMakeStreak = 0;
+            e.clutchRecoveryFlashTimer = 0;
             e.shooterLabelAlpha += (1 - e.shooterLabelAlpha) * (1 - Math.exp(-8 * dt));
           } else if (e.phase !== 'PAUSED') {
             const isActiveShooting =
@@ -3082,7 +3335,7 @@ export default function App() {
                     !e.contestShootingClosed &&
                     e.currentBall < getRackBallCount(e.currentRack)
                   ) {
-                    e.ballPickupTimer = 0.18;
+                    e.ballPickupTimer = 0.22;
                   }
                 }
               }
@@ -3110,6 +3363,26 @@ export default function App() {
             }
             if (e.secondWindFlashTimer > 0) {
               e.secondWindFlashTimer = Math.max(0, e.secondWindFlashTimer - dt);
+            }
+            if (e.clutchRecoveryFlashTimer > 0) {
+              e.clutchRecoveryFlashTimer = Math.max(0, e.clutchRecoveryFlashTimer - dt);
+            }
+            if (e.stamina >= STAMINA_LOW_THRESHOLD && e.lowStaminaMakeStreak > 0) {
+              const hasLowStaminaShotInAir = e.activeBalls.some(
+                (b) =>
+                  !b.isRemote &&
+                  !b.hasResolved &&
+                  (b.staminaAtRelease ?? 100) < STAMINA_LOW_THRESHOLD
+              );
+              if (!hasLowStaminaShotInAir) {
+                e.lowStaminaMakeStreak = 0;
+              }
+            }
+            if (e.celebrationTimer > 0) {
+              e.celebrationTimer = Math.max(0, e.celebrationTimer - dt);
+              if (e.celebrationTimer <= 0) {
+                e.celebrationPose = null;
+              }
             }
 
             // Stick-figure athletic rack-to-rack running along 3-point perimeter / court chord
@@ -3142,9 +3415,14 @@ export default function App() {
               const tgtRadius = Math.hypot(targetRack.x, targetRack.y);
               const angleDiff = tgtAngle - curAngle;
 
-              // Smooth sprint acceleration out of landing & plant-step deceleration into rack
+              // Smooth sprint acceleration out of landing & plant-step deceleration into rack,
+              // pivoting cleanly before charging downcourt on 180-degree turns
+              const turnDirLen = Math.hypot(dxRack, dyRack) || 1;
+              const alignDot =
+                (e.shooterFacing.x * dxRack + e.shooterFacing.y * dyRack) / turnDirLen;
+              const turnAlignment = Math.max(0.24, (alignDot + 1) * 0.5);
               const decelFactor = Math.max(0.28, Math.min(1, distToRack / 3.2));
-              const speedCurve = (0.45 + 0.55 * e.runBlend) * decelFactor;
+              const speedCurve = (0.45 + 0.55 * e.runBlend) * decelFactor * turnAlignment;
 
               let nextX = e.shooterPos.x;
               let nextY = e.shooterPos.y;
@@ -3176,24 +3454,13 @@ export default function App() {
               e.shooterPos.x = nextX;
               e.shooterPos.y = nextY;
               const prevRunPhase = e.runPhase;
-              e.runPhase += stepDist * 0.78;
+              e.runPhase += stepDist * 0.83;
 
               if (stepDist > 0.005) {
                 const vx = moveDx / stepDist;
                 const vy = moveDy / stepDist;
-                // Begin pivoting toward hoop during final 2.4 ft deceleration plant
-                const hdxTurn = e.hoopPos.x - e.shooterPos.x;
-                const hdyTurn = e.hoopPos.y - e.shooterPos.y;
-                const hLenTurn = Math.hypot(hdxTurn, hdyTurn) || 1;
-                const turnBlend = distToRack < 2.4 ? (2.4 - distToRack) / 2.4 : 0;
-                const desiredFx = vx * (1 - turnBlend * 0.72) + (hdxTurn / hLenTurn) * (turnBlend * 0.72);
-                const desiredFy = vy * (1 - turnBlend * 0.72) + (hdyTurn / hLenTurn) * (turnBlend * 0.72);
-                const turnLerp = 1 - Math.exp(-15 * dt);
-                e.shooterFacing.x += (desiredFx - e.shooterFacing.x) * turnLerp;
-                e.shooterFacing.y += (desiredFy - e.shooterFacing.y) * turnLerp;
-                const fl = Math.hypot(e.shooterFacing.x, e.shooterFacing.y) || 1;
-                e.shooterFacing.x /= fl;
-                e.shooterFacing.y /= fl;
+                // Keep the avatar facing the rack along the movement vector throughout the entire sprint
+                rotateFacingToward(e.shooterFacing, vx, vy, 30, dt);
 
                 // Sneaker court scuff dust puffs + tactile footstep synced to actual foot-strike zero crossings
                 const prevSin = Math.sin(prevRunPhase);
@@ -3228,10 +3495,10 @@ export default function App() {
               e.isMovingToRack = false;
               if (wasMoving) {
                 e.landingSquat = Math.max(e.landingSquat, 0.38);
-                e.ballPickupTimer = Math.max(e.ballPickupTimer, 0.18);
+                e.ballPickupTimer = Math.max(e.ballPickupTimer, 0.22);
                 triggerRackArrivalHaptic();
               }
-              e.runBlend = Math.max(0, e.runBlend - dt * 12);
+              e.runBlend = Math.max(0, e.runBlend - dt * 18);
               if (!e.isHoldingShot && e.shooterZ <= 0.05) {
                 const prevStamina = e.stamina;
                 e.stamina = Math.min(100, e.stamina + 10.5 * dt);
@@ -3240,16 +3507,10 @@ export default function App() {
                 }
               }
 
-              // Turn smoothly back toward hoop upon planting feet at the rack
+              // Turn smoothly toward the hoop once planted at the rack
               const hdx = e.hoopPos.x - e.shooterPos.x;
               const hdy = e.hoopPos.y - e.shooterPos.y;
-              const hLen = Math.hypot(hdx, hdy) || 1;
-              const turnLerp = 1 - Math.exp(-18 * dt);
-              e.shooterFacing.x += (hdx / hLen - e.shooterFacing.x) * turnLerp;
-              e.shooterFacing.y += (hdy / hLen - e.shooterFacing.y) * turnLerp;
-              const fl = Math.hypot(e.shooterFacing.x, e.shooterFacing.y) || 1;
-              e.shooterFacing.x /= fl;
-              e.shooterFacing.y /= fl;
+              rotateFacingToward(e.shooterFacing, hdx, hdy, 20, dt);
 
               if (
                 e.gatherBuffered &&
@@ -3292,7 +3553,7 @@ export default function App() {
             if (e.shooterAnimState === 'DRIBBLING' && hasPendingRackBall) {
               e.dribbleBlend = Math.min(1, e.dribbleBlend + dt * 8.5);
             } else {
-              e.dribbleBlend = Math.max(0, e.dribbleBlend - dt * 13);
+              e.dribbleBlend = Math.max(0, e.dribbleBlend - dt * 11);
             }
 
             // Dynamic camera: 15-sec cinematic court & ball-racks sweep in PVP pre-match intro,
@@ -3308,8 +3569,8 @@ export default function App() {
               e.camera.target.y += (cinematicCam.target.y - e.camera.target.y) * introLerp;
               e.camera.target.z += (cinematicCam.target.z - e.camera.target.z) * introLerp;
               e.camera.focalLength += (cinematicCam.focalLength - e.camera.focalLength) * introLerp;
-            } else if (e.cameraMode === 'PRO_STATIC') {
-              const staticRig = computeRackCameraRig(targetRack, 'PRO_STATIC', {
+            } else if (e.cameraMode !== 'FOLLOW') {
+              const staticRig = computeRackCameraRig(targetRack, e.cameraMode, {
                 x: e.hoopPos.x - HOOP_POS.x,
                 y: e.hoopPos.y - HOOP_POS.y,
                 z: e.hoopPos.z - HOOP_POS.z,
@@ -3472,16 +3733,62 @@ export default function App() {
                   const isCleanSwish = b.hitRimCount === 0 && !b.hitBackboard;
                   const basePts = b.isMoney ? 2 : 1;
                   const activeMult = e.multiplier;
-                  const pointsEarned = basePts * activeMult;
+                  const nextStreak = e.streak + 1;
+                  const streakBonusPts = getStreakScoringBonus(nextStreak);
+                  const pointsEarned = basePts * activeMult + streakBonusPts;
 
                   e.score += pointsEarned;
-                  e.streak += 1;
+                  e.streak = nextStreak;
                   if (e.streak > e.bestStreak) e.bestStreak = e.streak;
                   e.multiplier += 1;
                   e.madeCount += 1;
                   e.resolvedLocalCount += 1;
                   if (isCleanSwish) e.swishCount += 1;
                   if (b.isMoney) e.moneyMadeCount += 1;
+
+                  const wasLowAtRelease =
+                    (b.staminaAtRelease ?? e.stamina) < STAMINA_LOW_THRESHOLD;
+                  const isCurrentlyLow = e.stamina < STAMINA_LOW_THRESHOLD;
+                  if (
+                    e.mode !== 'PRACTICE' &&
+                    (isCurrentlyLow ||
+                      (wasLowAtRelease && e.stamina < STAMINA_LOW_THRESHOLD + 12))
+                  ) {
+                    e.lowStaminaMakeStreak += 1;
+                    if (e.lowStaminaMakeStreak >= 2) {
+                      const restoreTarget =
+                        18 + Math.min(2, e.lowStaminaMakeStreak - 2) * 5;
+                      const prevStamina = e.stamina;
+                      e.stamina = Math.min(100, e.stamina + restoreTarget);
+                      const restoredPct = Math.max(
+                        0,
+                        Math.round(e.stamina - prevStamina)
+                      );
+                      if (restoredPct > 0) {
+                        e.staminaSavedTiming += restoredPct;
+                        e.lastClutchRecoveryAmount = restoredPct;
+                        e.clutchRecoveryFlashTimer = 1.95;
+                        triggerSecondWindHaptic();
+                        soundEngine.playStaminaRestore();
+                        spawnParticles(
+                          e,
+                          { x: e.shooterPos.x, y: e.shooterPos.y, z: 5.4 },
+                          22,
+                          '#38BDF8',
+                          7.4
+                        );
+                        addCallout(
+                          e,
+                          `CLUTCH RECOVERY! +${restoredPct}% STAMINA`,
+                          '#38BDF8',
+                          { x: e.shooterPos.x, y: e.shooterPos.y, z: 9.8 },
+                          `${e.lowStaminaMakeStreak}× MAKES UNDER FATIGUE`
+                        );
+                      }
+                    }
+                  } else {
+                    e.lowStaminaMakeStreak = 0;
+                  }
 
                   const prevAllTimeBest = e.career.allTimeBestStreak;
                   if (e.mode !== 'PRACTICE') {
@@ -3542,6 +3849,20 @@ export default function App() {
                       b.isBuzzerBeater
                     );
                   }
+                  if (b.isMoney || b.isBuzzerBeater) {
+                    const poolLen = CELEBRATION_POSE_POOL.length;
+                    let idx = Math.floor(Math.random() * poolLen);
+                    if (poolLen > 1 && idx === e.lastCelebrationIdx) {
+                      idx = (idx + 1 + Math.floor(Math.random() * (poolLen - 1))) % poolLen;
+                    }
+                    e.lastCelebrationIdx = idx;
+                    e.celebrationPose = CELEBRATION_POSE_POOL[idx];
+                    e.celebrationDuration = b.isBuzzerBeater ? 2.15 : 1.35;
+                    e.celebrationTimer = e.celebrationDuration;
+                    if (b.isBuzzerBeater && e.contestShootingClosed) {
+                      e.finishGraceTimer = Math.max(e.finishGraceTimer, 1.45);
+                    }
+                  }
                   const scoreSkinCfg = getBallSkinConfig(b.ballSkin ?? e.ballSkin);
                   spawnParticles(
                     e,
@@ -3572,10 +3893,15 @@ export default function App() {
                         : isCleanSwish
                           ? `SWISH! +${pointsEarned}`
                           : `GOOD! +${pointsEarned}`;
-                  const sub =
-                    activeMult > 1
-                      ? `${activeMult}x MULTIPLIER · NEXT ${e.multiplier}x`
-                      : `NEXT SHOT ${e.multiplier}x`;
+                  const subParts: string[] = [];
+                  if (activeMult > 1) {
+                    subParts.push(`${activeMult}x MULT`);
+                  }
+                  if (streakBonusPts > 0) {
+                    subParts.push(`+${streakBonusPts} STREAK BONUS`);
+                  }
+                  subParts.push(`NEXT ${e.multiplier}x`);
+                  const sub = subParts.join(' · ');
                   addCallout(
                     e,
                     label,
@@ -3642,6 +3968,7 @@ export default function App() {
                   const prevStreak = e.streak;
                   const hadStreak = prevStreak >= 2;
                   e.streak = 0;
+                  e.lowStaminaMakeStreak = 0;
                   e.recordBrokenThisRun = false;
                   e.streakRecordBaseline = Math.max(2, e.career.allTimeBestStreak);
                   e.multiplier = 1;
@@ -3785,6 +4112,7 @@ export default function App() {
                     e.career.contestsPlayed += 1;
                     e.career.totalBestStreakSum += e.bestStreak;
                     e.career.streakTrackedContests += 1;
+                    appendRecentContestScore(e.career, e.score, e.mode);
                     persistCareer(e.career);
                   }
                   if (e.instantReplayEnabled && e.bestContestHighlight) {
@@ -3800,6 +4128,43 @@ export default function App() {
             e.netWhipPhase += dt * 18;
             e.rimShake = Math.max(0, e.rimShake - dt * 4.5);
             e.screenShake = Math.max(0, e.screenShake - dt * 3.8);
+
+            // Emit trailing ember sparks from the 5+ streak orbiting flare
+            if (e.phase === 'PLAYING' && e.streak >= 5) {
+              flareSparkTimer += dt;
+              const emitInterval = Math.max(0.036, 0.082 - Math.min(8, e.streak - 5) * 0.006);
+              if (flareSparkTimer >= emitInterval && e.particles.length < 220) {
+                flareSparkTimer = 0;
+                const flareIntensity = Math.min(1, (e.streak - 5) / 6);
+                const ring = Math.random() < 0.5 ? 0 : 1;
+                const omega = (ring === 0 ? 1 : -1) * ((ring === 0 ? 3.8 : 3.2) + flareIntensity * 1.65);
+                const angle = Math.random() * Math.PI * 2;
+                const rad = ring === 0 ? 1.56 : 1.82;
+                const cosA = Math.cos(angle);
+                const sinA = Math.sin(angle);
+                const tiltZ = ring === 0 ? 0.68 * sinA : -0.78 * cosA;
+                const tanX = -sinA * (omega > 0 ? 1 : -1);
+                const tanY = cosA * (omega > 0 ? 1 : -1);
+                e.particles.push({
+                  x: e.shooterPos.x + cosA * rad,
+                  y: e.shooterPos.y + sinA * rad,
+                  z: e.shooterZ + 3.45 + tiltZ,
+                  vx: tanX * (1.8 + Math.random() * 1.2) + cosA * 0.45,
+                  vy: tanY * (1.8 + Math.random() * 1.2) + sinA * 0.45,
+                  vz: 1.5 + Math.random() * 1.4,
+                  life: 0.34 + Math.random() * 0.14,
+                  maxLife: 0.48,
+                  size: 0.075 + flareIntensity * 0.035,
+                  color: e.streak >= 9 ? '#FEF08A' : e.streak >= 7 ? '#FBBF24' : '#FB923C',
+                  glowColor: '#F97316',
+                  gravity: -1.8,
+                  drag: 0.94,
+                  shape: 'spark',
+                });
+              }
+            } else {
+              flareSparkTimer = 0;
+            }
 
             for (let i = e.particles.length - 1; i >= 0; i--) {
               const p = e.particles[i];
@@ -3847,8 +4212,6 @@ export default function App() {
           }
 
           // Render live court frame
-          ctx.save();
-          ctx.scale(dpr, dpr);
           const renderState: RenderState = {
             mode: e.mode,
             phase: e.phase,
@@ -3866,7 +4229,7 @@ export default function App() {
             followThroughAmount: e.followThroughAmount,
             landingSquat: e.landingSquat,
             ballPickupBlend:
-              e.ballPickupTimer > 0 ? Math.sin((e.ballPickupTimer / 0.18) * Math.PI) : 0,
+              e.ballPickupTimer > 0 ? Math.sin((e.ballPickupTimer / 0.22) * Math.PI) : 0,
             isHoldingShot: e.isHoldingShot,
             meterValue: e.meterValue,
             meterFeedbackTimer: e.meterFeedbackTimer,
@@ -3891,7 +4254,10 @@ export default function App() {
             netWhip: e.netWhip,
             netWhipPhase: e.netWhipPhase,
             rimShake: e.rimShake,
-            screenShake: e.cameraMode === 'PRO_STATIC' ? 0 : e.screenShake,
+            screenShake:
+              e.cameraMode === 'PRO_STATIC'
+                ? 0
+                : e.screenShake * Math.max(0, Math.min(1.5, e.cameraShakeIntensity / 100)),
             clockTime: e.clockTime,
             timeLeft: e.timeLeft,
             hasShotAnyBall: e.hasShotAnyBall,
@@ -3902,16 +4268,59 @@ export default function App() {
             stamina: e.stamina,
             courtTheme: e.courtTheme,
             ballSkin: e.ballSkin,
+            avatarCustomisation: e.avatarCustomisation,
+            hideShotMeter: e.mode === 'PVP' || !e.shotMeterEnabled,
             sessionBestScore: e.sessionBestScore,
             sessionBestStreak: e.sessionBestStreak,
             lastShotTrajectory: e.shotTrajectoryEnabled ? e.lastShotTrajectory : null,
+            celebrationPose: e.celebrationPose,
+            celebrationProgress:
+              e.celebrationPose && e.celebrationDuration > 0
+                ? Math.max(0, Math.min(1, 1 - e.celebrationTimer / e.celebrationDuration))
+                : 0,
+            celebrationStrength: e.celebrationPose && e.celebrationTimer > 0 ? 1 : 0,
+            isMobilePerf: isMobileTouch,
           };
-          renderArena(ctx, rect.width, rect.height, renderState);
-          ctx.restore();
-          arenaRenderedFramesRef.current += 1;
-          if (!arenaReadyMarkedRef.current && arenaRenderedFramesRef.current >= 2) {
-            arenaReadyMarkedRef.current = true;
-            setLoadingChecklist((prev) => (prev.arenaReady ? prev : { ...prev, arenaReady: true }));
+          const threeEngine = threeEngineRef.current;
+          let rendered3d = false;
+          if (threeEngine && !threeEngine.isContextLost()) {
+            try {
+              const shakeOffset = threeEngine.render(viewW, viewH, dpr, renderState);
+              ctx.save();
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+              renderArenaHudOverlay(ctx, viewW, viewH, renderState, shakeOffset);
+              ctx.restore();
+              rendered3d = true;
+            } catch {
+              rendered3d = false;
+            }
+          }
+          if (!rendered3d) {
+            ctx.save();
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            renderArena(ctx, viewW, viewH, renderState);
+            ctx.restore();
+          }
+          if (!arenaReadyMarkedRef.current) {
+            if (rendered3d && threeEngine) {
+              if (threeEngine.hasRenderedInitialScene()) {
+                arenaRenderedFramesRef.current += 1;
+                if (arenaRenderedFramesRef.current >= 2) {
+                  arenaReadyMarkedRef.current = true;
+                  setLoadingChecklist((prev) =>
+                    prev.arenaReady ? prev : { ...prev, arenaReady: true }
+                  );
+                }
+              }
+            } else {
+              arenaRenderedFramesRef.current += 1;
+              if (arenaRenderedFramesRef.current >= 2) {
+                arenaReadyMarkedRef.current = true;
+                setLoadingChecklist((prev) =>
+                  prev.arenaReady ? prev : { ...prev, arenaReady: true }
+                );
+              }
+            }
           }
         }
       }
@@ -3974,6 +4383,14 @@ export default function App() {
   const waitingRoom =
     hud.pvpMatch && hud.pvpMatch.status === 'WAITING' ? hud.pvpMatch : null;
 
+  const lowStaminaFactor =
+    hud.phase === 'PLAYING' && hud.stamina < STAMINA_LOW_THRESHOLD
+      ? Math.max(
+          0,
+          Math.min(1, (STAMINA_LOW_THRESHOLD - hud.stamina) / STAMINA_LOW_THRESHOLD)
+        )
+      : 0;
+
   const exhaustionFactor =
     hud.phase === 'PLAYING' && hud.stamina < STAMINA_EXHAUSTED_THRESHOLD
       ? Math.max(
@@ -3981,32 +4398,49 @@ export default function App() {
           Math.min(1, (STAMINA_EXHAUSTED_THRESHOLD - hud.stamina) / STAMINA_EXHAUSTED_THRESHOLD)
         )
       : 0;
-  const exhaustionBlurPx = exhaustionFactor > 0 ? 0.35 + exhaustionFactor * 1.15 : 0;
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#0b0c10]">
       <div
         className={`relative h-full transition-all duration-300 ${
           hud.phase === 'TITLE'
-            ? 'w-full md:ml-[356px] md:w-[calc(100%-356px)] lg:ml-[368px] lg:w-[calc(100%-368px)] bg-[radial-gradient(circle_at_center,#1a1c23_0%,#0b0c10_100%)]'
+            ? 'w-full lg:ml-[360px] lg:w-[calc(100%-360px)] xl:ml-[380px] xl:w-[calc(100%-380px)] bg-[radial-gradient(circle_at_center,#1a1c23_0%,#0b0c10_100%)]'
             : 'w-full bg-[#0b0c10]'
         }`}
       >
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handleCanvasPointerDown}
-          onPointerUp={handleCanvasPointerUp}
-          onPointerCancel={handleCanvasPointerUp}
-          onContextMenu={(e) => e.preventDefault()}
-          style={
-            exhaustionBlurPx > 0
-              ? { filter: `blur(${exhaustionBlurPx.toFixed(2)}px)` }
-              : undefined
-          }
-          className={`block w-full h-full touch-none cursor-pointer transition-[filter,opacity] duration-300 ${
+        <div
+          className={`relative w-full h-full transition-opacity duration-300 ${
             hud.phase === 'TITLE' ? 'opacity-65' : 'opacity-100'
           }`}
-        />
+        >
+          <div
+            ref={threeMountRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-0"
+          />
+          {lowStaminaFactor > 0.01 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-[1] transition-opacity duration-150"
+              style={{
+                opacity: Number((0.26 + lowStaminaFactor * 0.36 + exhaustionFactor * 0.26).toFixed(3)),
+                background:
+                  exhaustionFactor > 0.01
+                    ? 'radial-gradient(circle at 50% 48%, rgba(0,0,0,0) 42%, rgba(127,29,29,0.62) 100%)'
+                    : 'radial-gradient(circle at 50% 48%, rgba(0,0,0,0) 46%, rgba(15,23,42,0.6) 100%)',
+              }}
+            />
+          )}
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
+            onLostPointerCapture={handleCanvasPointerUp}
+            onContextMenu={(e) => e.preventDefault()}
+            className="relative z-[2] block w-full h-full touch-none cursor-pointer"
+          />
+        </div>
       </div>
 
       <AnimatePresence mode="wait">
@@ -4027,6 +4461,7 @@ export default function App() {
             waitingRoom={waitingRoom}
             pvpError={pvpError}
             courtTheme={hud.courtTheme}
+            avatarCustomisation={hud.avatarCustomisation}
             lastHighlight={hud.lastHighlight}
             activeLeague={activeLeague}
             globalRankingsRefreshNonce={globalRankingsRefreshNonce}
@@ -4045,6 +4480,8 @@ export default function App() {
               showCourtLocker ||
               showLeaguesModal ||
               showFriendsModal ||
+              showMilestonesModal ||
+              showCustomiseModal ||
               showSettingsPage ||
               Boolean(activeHighlight)
             }
@@ -4055,6 +4492,8 @@ export default function App() {
             onOpenAuth={handleOpenAuth}
             onOpenEditUsername={() => setShowEditUsername(true)}
             onOpenCourtLocker={() => setShowCourtLocker(true)}
+            onOpenCustomiseAvatar={() => setShowCustomiseModal(true)}
+            onOpenMilestones={() => setShowMilestonesModal(true)}
             onOpenSettings={() => setShowSettingsPage(true)}
             onOpenHighlightReplay={() => {
               if (hud.lastHighlight) {
@@ -4167,10 +4606,13 @@ export default function App() {
             shotSensitivity={hud.shotSensitivity}
             hapticIntensity={hud.hapticIntensity}
             cameraMode={hud.cameraMode}
+            cameraShakeIntensity={hud.cameraShakeIntensity}
             shotTrajectoryEnabled={hud.shotTrajectoryEnabled}
+            shotMeterEnabled={hud.shotMeterEnabled}
             instantReplayEnabled={hud.instantReplayEnabled}
             courtTheme={hud.courtTheme}
             ballSkin={hud.ballSkin}
+            avatarCustomisation={hud.avatarCustomisation}
             career={hud.career}
             playerName={playerName}
             userProfile={userProfile}
@@ -4181,15 +4623,31 @@ export default function App() {
             onChangeShotSensitivity={handleChangeShotSensitivity}
             onChangeHapticIntensity={handleChangeHapticIntensity}
             onSetCameraMode={handleSetCameraMode}
+            onChangeCameraShakeIntensity={handleChangeCameraShakeIntensity}
             onToggleShotTrajectory={handleToggleShotTrajectory}
+            onToggleShotMeter={handleToggleShotMeter}
             onToggleInstantReplay={handleToggleInstantReplay}
             onSelectBallSkin={handleSelectBallSkin}
             onOpenEditUsername={() => setShowEditUsername(true)}
             onOpenCourtLocker={() => setShowCourtLocker(true)}
+            onOpenCustomiseAvatar={() => setShowCustomiseModal(true)}
             onOpenAuth={handleOpenAuth}
             onSignOut={handleSignOut}
             onResetDefaults={handleResetSettingsToDefaults}
             onClearLocalProgress={handleClearLocalProgress}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showCustomiseModal && hud.phase === 'TITLE' && (
+          <AvatarCustomiseModal
+            key="avatar-customise"
+            customisation={hud.avatarCustomisation}
+            playerName={userProfile ? `@${userProfile.username}` : playerName}
+            ballSkin={hud.ballSkin}
+            onChange={handleChangeAvatarCustomisation}
+            onClose={() => setShowCustomiseModal(false)}
           />
         )}
       </AnimatePresence>
@@ -4217,6 +4675,16 @@ export default function App() {
             onSelectCourt={handleSelectCourt}
             onPreviewChant={handlePreviewCourtChant}
             onClose={() => setShowCourtLocker(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {showMilestonesModal && (hud.phase === 'TITLE' || hud.phase === 'GAME_OVER') && (
+          <CareerMilestonesModal
+            key="career-milestones"
+            career={hud.career}
+            onClose={() => setShowMilestonesModal(false)}
           />
         )}
       </AnimatePresence>
@@ -4270,8 +4738,6 @@ export default function App() {
               hud={hud}
               onToggleMute={handleToggleMute}
               onPause={handlePause}
-              onToggleInstantReplay={handleToggleInstantReplay}
-              onSkipInstantReplay={handleSkipInstantReplay}
             />
           )}
       </AnimatePresence>
@@ -4303,6 +4769,7 @@ export default function App() {
             hapticIntensity={hud.hapticIntensity}
             cameraMode={hud.cameraMode}
             shotTrajectoryEnabled={hud.shotTrajectoryEnabled}
+            shotMeterEnabled={hud.shotMeterEnabled}
             displayUsername={userProfile ? `@${userProfile.username}` : playerName}
             onToggleMute={handleToggleMute}
             onChangeAudioVolume={handleChangeAudioVolume}
@@ -4310,6 +4777,7 @@ export default function App() {
             onChangeHapticIntensity={handleChangeHapticIntensity}
             onToggleCameraMode={handleToggleCameraMode}
             onToggleShotTrajectory={handleToggleShotTrajectory}
+            onToggleShotMeter={handleToggleShotMeter}
             onOpenEditUsername={() => setShowEditUsername(true)}
             onResume={handlePause}
             onRestart={() =>
@@ -4333,6 +4801,7 @@ export default function App() {
           <FriendsModal
             key="friends-modal"
             userProfile={userProfile}
+            career={hud.career}
             wsConnected={wsConnected}
             friendships={friendships}
             friendStatuses={friendStatuses}
@@ -4475,6 +4944,7 @@ export default function App() {
               });
             }}
             onCancelMatchInvite={(inviteId) => pvpClient.cancelMatchInvite(inviteId)}
+            onOpenMilestones={() => setShowMilestonesModal(true)}
             onOpenHighlightReplay={() => {
               if (hud.contestHighlight) {
                 soundEngine.unlock();

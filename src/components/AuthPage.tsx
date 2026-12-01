@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
 import { RefreshCw } from 'lucide-react';
 import {
+  appleProvider,
   auth,
   createUserProfileAtomic,
   firebaseOAuthClientId,
@@ -63,26 +66,40 @@ declare global {
   }
 }
 
-function mapAuthError(err: unknown): string {
-  const code =
-    typeof err === 'object' && err !== null && 'code' in err
-      ? String((err as { code?: unknown }).code ?? '')
-      : '';
+type AuthProviderLabel = 'Google' | 'Apple';
+
+function getAuthErrorCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err
+    ? String((err as { code?: unknown }).code ?? '')
+    : '';
+}
+
+function mapAuthError(err: unknown, providerLabel: AuthProviderLabel = 'Google'): string {
+  const code = getAuthErrorCode(err);
 
   if (code === 'auth/operation-not-allowed') {
-    return 'Google Sign-In is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.';
+    return `${providerLabel} Sign-In is disabled in Firebase Console. Enable ${providerLabel} under Authentication → Sign-in method.`;
   }
   if (code === 'auth/unauthorized-domain') {
-    return `Domain ${window.location.hostname} is not authorized in Firebase Auth Settings → Authorized domains.`;
+    return `Domain "${window.location.hostname}" is not authorized in Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account with that email already exists with a different sign-in method. Sign in with your original provider instead.';
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-    return 'Google sign-in popup was closed before finishing. Try again when ready.';
+    return `${providerLabel} sign-in popup was closed before finishing. Try again when ready.`;
   }
   if (code === 'auth/popup-blocked') {
-    return 'Popup was blocked by your browser. Allow popups for this site and tap Continue with Google again.';
+    return `Popup was blocked by your browser. Allow popups for this site or use redirect sign-in below.`;
+  }
+  if (code === 'auth/web-storage-unsupported') {
+    return 'Browser storage is blocked. Enable cookies/storage for sign-in or try another browser.';
+  }
+  if (code === 'auth/missing-or-invalid-nonce' || code === 'auth/invalid-credential') {
+    return `${providerLabel} sign-in could not be verified. Please try again.`;
   }
   if (code === 'auth/network-request-failed') {
-    return 'Network error while connecting to Firebase Auth. Check your connection or Brave Shields and retry.';
+    return 'Network error while connecting to Firebase Auth. Check your connection or browser shields and retry.';
   }
   if (err instanceof Error && err.message) {
     return err.message;
@@ -102,9 +119,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 }) => {
   const [username, setUsername] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [activeAction, setActiveAction] = useState<'google' | 'apple' | 'username' | null>(null);
   const [gisReady, setGisReady] = useState(false);
   const tokenClientRef = useRef<GisTokenClient | null>(null);
+
+  const submitting = activeAction !== null;
+  const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
 
   const initGisClient = useCallback(() => {
     if (!firebaseOAuthClientId) return false;
@@ -120,11 +140,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       scope: 'openid email profile',
       callback: async (resp: GisTokenResponse) => {
         if (resp.error || !resp.access_token) {
-          setSubmitting(false);
+          setActiveAction(null);
           if (resp.error === 'access_denied') {
             setError('Google sign-in permission was cancelled. Please try again.');
           } else if (resp.error === 'origin_mismatch') {
-            setError('Use the primary Continue with Google button above for this preview URL.');
+            setError(
+              `Google direct OAuth requires adding ${window.location.origin} to Authorized JavaScript origins, or use Continue with Google above.`
+            );
           } else {
             setError(resp.error_description || resp.error || 'Google sign-in did not complete.');
           }
@@ -135,25 +157,40 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           const cred = GoogleAuthProvider.credential(null, resp.access_token);
           await signInWithCredential(auth, cred);
         } catch (err) {
-          setError(mapAuthError(err));
+          setError(mapAuthError(err, 'Google'));
         } finally {
-          setSubmitting(false);
+          setActiveAction(null);
         }
       },
       error_callback: (err: GisPopupError) => {
-        setSubmitting(false);
+        setActiveAction(null);
         if (err.type === 'popup_closed') {
           setError('Google sign-in popup was closed before finishing. Try again when ready.');
         } else if (err.type === 'popup_failed_to_open') {
-          setError('Popup was blocked by your browser. Allow popups for this site and retry.');
+          setError('Popup was blocked by your browser. Allow popups for this site or use redirect sign-in.');
         } else {
-          setError('Could not complete Google OAuth popup. Try the primary Continue with Google button.');
+          setError('Could not complete Google OAuth popup. Try Continue with Google or redirect sign-in.');
         }
       },
     });
     setGisReady(true);
     return true;
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'AUTH') return;
+    let cancelled = false;
+    void getRedirectResult(auth).catch((err) => {
+      if (!cancelled) {
+        const msg = String(err instanceof Error ? err.message : '');
+        const providerHint: AuthProviderLabel = msg.toLowerCase().includes('apple') ? 'Apple' : 'Google';
+        setError(mapAuthError(err, providerHint));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (mode !== 'AUTH') return;
@@ -192,15 +229,27 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
   const handleGoogleSignIn = async () => {
     setError(null);
-    setSubmitting(true);
+    setActiveAction('google');
+    let handedOff = false;
     try {
       await signInWithPopup(auth, googleProvider);
       // onAuthStateChanged in App.tsx will load profile or transition to USERNAME_SETUP
     } catch (err) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code ?? '')
-          : '';
+      const code = getAuthErrorCode(err);
+      if (
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' || code === 'auth/web-storage-unsupported')
+      ) {
+        try {
+          handedOff = true;
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          handedOff = false;
+          setError(mapAuthError(redirectErr, 'Google'));
+          return;
+        }
+      }
       // If popup failed due to network/authDomain issue and GIS token client is ready, try GIS seamlessly
       if (
         (code === 'auth/network-request-failed' || code === 'auth/internal-error') &&
@@ -208,15 +257,61 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         tokenClientRef.current
       ) {
         try {
+          handedOff = true;
           tokenClientRef.current.requestAccessToken({ prompt: 'select_account' });
           return;
         } catch {
+          handedOff = false;
           // Fall through to mapped Firebase popup error
         }
       }
-      setError(mapAuthError(err));
+      setError(mapAuthError(err, 'Google'));
     } finally {
-      setSubmitting(false);
+      if (!handedOff) {
+        setActiveAction(null);
+      }
+    }
+  };
+
+  const handleAppleSignIn = async () => {
+    setError(null);
+    setActiveAction('apple');
+    let handedOff = false;
+    try {
+      await signInWithPopup(auth, appleProvider);
+      // onAuthStateChanged in App.tsx will load profile or transition to USERNAME_SETUP
+    } catch (err) {
+      const code = getAuthErrorCode(err);
+      if (
+        isTopLevelWindow &&
+        (code === 'auth/popup-blocked' || code === 'auth/web-storage-unsupported')
+      ) {
+        try {
+          handedOff = true;
+          await signInWithRedirect(auth, appleProvider);
+          return;
+        } catch (redirectErr) {
+          handedOff = false;
+          setError(mapAuthError(redirectErr, 'Apple'));
+          return;
+        }
+      }
+      setError(mapAuthError(err, 'Apple'));
+    } finally {
+      if (!handedOff) {
+        setActiveAction(null);
+      }
+    }
+  };
+
+  const handleRedirectFallbackSignIn = async (providerKind: 'google' | 'apple') => {
+    setError(null);
+    setActiveAction(providerKind);
+    try {
+      await signInWithRedirect(auth, providerKind === 'apple' ? appleProvider : googleProvider);
+    } catch (err) {
+      setActiveAction(null);
+      setError(mapAuthError(err, providerKind === 'apple' ? 'Apple' : 'Google'));
     }
   };
 
@@ -227,12 +322,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
       return;
     }
     if (!tokenClientRef.current) return;
-    setSubmitting(true);
+    setActiveAction('google');
     try {
       tokenClientRef.current.requestAccessToken({ prompt: 'select_account' });
     } catch (err) {
-      setSubmitting(false);
-      setError(mapAuthError(err));
+      setActiveAction(null);
+      setError(mapAuthError(err, 'Google'));
     }
   };
 
@@ -248,12 +343,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     }
 
     const cleanUsername = username.trim();
-    setSubmitting(true);
+    setActiveAction('username');
     try {
       const available = await isUsernameAvailable(cleanUsername);
       if (!available) {
         setError('That username is already claimed. Choose another.');
-        setSubmitting(false);
+        setActiveAction(null);
         return;
       }
       const profile = await createUserProfileAtomic(firebaseUser.uid, cleanUsername, career);
@@ -268,7 +363,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         setError('Failed to save your shooter profile. Please try again.');
       }
     } finally {
-      setSubmitting(false);
+      setActiveAction(null);
     }
   };
 
@@ -280,13 +375,13 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const headerSubtitle = profileSyncing
     ? 'Restoring your shooter profile and career stats from the cloud...'
     : mode === 'PROFILE_ERROR'
-      ? 'Signed into Google, but we hit a snag loading your saved shooter profile.'
+      ? 'Signed in, but we hit a snag loading your saved shooter profile.'
       : mode === 'USERNAME_SETUP'
         ? 'Claim your unique handle for Online 1v1 PVP, Friends, Leagues, and cloud career stats.'
-        : 'Sign in with Google to save your career stats, join PVP Leagues, and challenge friends online.';
+        : 'Sign in with Google or Apple to save your career stats, join PVP Leagues, and challenge friends online.';
 
   return (
-    <div className="fixed inset-0 z-[45] flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-[45] flex items-center justify-center bg-[#05070B]/96 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] sm:p-6 overflow-y-auto">
       <div className="w-full max-w-md max-h-[94dvh] overflow-y-auto bg-[#0A0D14] border border-white/35 rounded-[4px] p-5 sm:p-7 my-auto shadow-2xl">
         {/* Brand Header */}
         <div className="border-b border-white/25 pb-4 mb-5">
@@ -338,7 +433,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               onClick={handleSwitchAccount}
               className="w-full py-2 text-xs font-semibold text-[#FFFFFF] hover:text-[#00ffaa] transition-colors cursor-pointer"
             >
-              Sign out &amp; use a different Google account
+              Sign out &amp; use a different account
             </button>
 
             <div className="pt-2 border-t border-white/25 text-center">
@@ -393,7 +488,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               disabled={submitting}
               className="w-full min-h-[48px] py-3.5 px-4 rounded-[2px] bg-[#00ffaa] hover:bg-[#33ffbb] disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#05070B] font-sans text-sm sm:text-base font-extrabold uppercase tracking-wider transition-colors cursor-pointer"
             >
-              {submitting ? 'Claiming Username...' : 'Enter Arena'}
+              {activeAction === 'username' ? 'Claiming Username...' : 'Enter Arena'}
             </button>
 
             <button
@@ -401,11 +496,11 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               onClick={handleSwitchAccount}
               className="w-full py-2 text-xs font-semibold text-[#FFFFFF] hover:text-[#00ffaa] transition-colors cursor-pointer"
             >
-              Sign out &amp; use a different Google account
+              Sign out &amp; use a different account
             </button>
           </form>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3.5">
             <div className="bg-[#05070B] border border-white/30 rounded-[2px] p-3.5 space-y-2">
               <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#00ffaa] font-bold">
                 Cloud Profile Perks
@@ -423,7 +518,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </div>
             )}
 
-            {/* Primary Google Sign-In via same-origin Firebase popup */}
+            {/* Primary Google Sign-In */}
             <button
               type="button"
               disabled={submitting}
@@ -448,19 +543,60 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                 />
               </svg>
-              <span>{submitting ? 'Connecting Google...' : 'Continue with Google'}</span>
+              <span>{activeAction === 'google' ? 'Connecting Google...' : 'Continue with Google'}</span>
             </button>
 
-            {gisReady && (
-              <div className="text-center">
-                <button
-                  type="button"
-                  disabled={submitting}
-                  onClick={handleGisFallbackSignIn}
-                  className="font-mono text-[10px] uppercase tracking-wider text-[#FFFFFF] hover:text-[#00ffaa] underline underline-offset-2 transition-colors cursor-pointer"
-                >
-                  Or try direct Google OAuth sign-in
-                </button>
+            {/* Apple ID Sign-In */}
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleAppleSignIn()}
+              className="w-full flex items-center justify-center gap-3 min-h-[48px] py-3 px-4 rounded-[2px] bg-[#05070B] hover:bg-[#131926] border border-white/45 hover:border-white/75 disabled:bg-[#1A202C] disabled:text-[#F1F5F9] text-[#FFFFFF] text-sm font-extrabold uppercase tracking-wide transition-colors cursor-pointer shadow-lg"
+            >
+              <svg className="w-5 h-5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M17.05 20.28c-.98.95-2.05.8-3.08.35-1.09-.46-2.09-.48-3.24 0-1.44.62-2.2.44-3.06-.35C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09l.01-.01ZM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25Z" />
+              </svg>
+              <span>{activeAction === 'apple' ? 'Connecting Apple...' : 'Continue with Apple'}</span>
+            </button>
+
+            {(isTopLevelWindow || gisReady) && (
+              <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 pt-0.5 text-center">
+                {isTopLevelWindow && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleRedirectFallbackSignIn('google')}
+                      className="font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1] hover:text-[#00ffaa] underline underline-offset-2 transition-colors cursor-pointer"
+                    >
+                      Google redirect
+                    </button>
+                    <span className="text-white/30 text-[10px]" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void handleRedirectFallbackSignIn('apple')}
+                      className="font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1] hover:text-[#00ffaa] underline underline-offset-2 transition-colors cursor-pointer"
+                    >
+                      Apple redirect
+                    </button>
+                  </>
+                )}
+                {gisReady && (
+                  <>
+                    {isTopLevelWindow && (
+                      <span className="text-white/30 text-[10px]" aria-hidden="true">·</span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleGisFallbackSignIn}
+                      className="font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1] hover:text-[#00ffaa] underline underline-offset-2 transition-colors cursor-pointer"
+                    >
+                      Direct Google OAuth
+                    </button>
+                  </>
+                )}
               </div>
             )}
 

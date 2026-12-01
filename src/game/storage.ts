@@ -1,7 +1,18 @@
 import { HIGH_SCORE_STORAGE_KEY } from './constants';
 import { getBallSkinConfig } from './ballSkins';
 import { getCourtThemeConfig } from './courts';
-import { BallSkinId, CameraMode, CareerStats, ContestHighlight, CourtThemeId, HapticIntensity, RivalryRecord } from './types';
+import {
+  AvatarCustomisation,
+  BallSkinId,
+  CameraMode,
+  CareerStats,
+  ContestHighlight,
+  ContestScoreEntry,
+  CourtThemeId,
+  GameMode,
+  HapticIntensity,
+  RivalryRecord,
+} from './types';
 
 export const CAREER_STATS_STORAGE_KEY = 'downtown3_career_stats_v1';
 export const SELECTED_COURT_STORAGE_KEY = 'downtown3_selected_court_v1';
@@ -13,10 +24,13 @@ export const LAST_VISIT_STORAGE_KEY = 'downtown3_last_visit_at_v1';
 export const INSTANT_REPLAY_STORAGE_KEY = 'downtown3_instant_replay_v1';
 export const CAMERA_MODE_STORAGE_KEY = 'downtown3_camera_mode_v1';
 export const SHOT_TRAJECTORY_STORAGE_KEY = 'downtown3_shot_trajectory_v1';
+export const SHOT_METER_STORAGE_KEY = 'downtown3_shot_meter_v1';
 export const AUDIO_VOLUME_STORAGE_KEY = 'downtown3_audio_volume_v1';
 export const AUDIO_MUTED_STORAGE_KEY = 'downtown3_audio_muted_v1';
 export const SHOT_SENSITIVITY_STORAGE_KEY = 'downtown3_shot_sensitivity_v1';
 export const HAPTIC_INTENSITY_STORAGE_KEY = 'downtown3_haptic_intensity_v1';
+export const CAMERA_SHAKE_STORAGE_KEY = 'downtown3_camera_shake_v1';
+export const AVATAR_CUSTOMISATION_STORAGE_KEY = 'downtown3_avatar_customisation_v1';
 export const LONG_AWAY_THRESHOLD_MS = 4 * 60 * 60 * 1000; // 4 hours
 
 export function normalizeOpponentKey(name: string): string {
@@ -40,6 +54,48 @@ export function normalizeSplitsArray(raw: unknown): number[] {
   });
 }
 
+const VALID_SCORE_MODES: ReadonlySet<string> = new Set([
+  'SOLO',
+  'FAST_BREAK',
+  'HEAT_CHECK',
+  'PRACTICE',
+  'PVP',
+]);
+
+export function normalizeRecentScores(raw: unknown): ContestScoreEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: ContestScoreEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<ContestScoreEntry>;
+    const score = Math.max(0, Math.min(50000, Math.round(Number(obj.score) || 0)));
+    const mode: GameMode =
+      typeof obj.mode === 'string' && VALID_SCORE_MODES.has(obj.mode)
+        ? (obj.mode as GameMode)
+        : 'SOLO';
+    const playedAt =
+      Number.isFinite(Number(obj.playedAt)) && Number(obj.playedAt) > 0
+        ? Math.round(Number(obj.playedAt))
+        : Date.now();
+    cleaned.push({ score, mode, playedAt });
+  }
+  return cleaned.slice(-10);
+}
+
+export function appendRecentContestScore(
+  career: CareerStats,
+  score: number,
+  mode: GameMode
+): void {
+  const existing = Array.isArray(career.recentScores) ? career.recentScores : [];
+  const entry: ContestScoreEntry = {
+    score: Math.max(0, Math.min(50000, Math.round(score))),
+    mode,
+    playedAt: Date.now(),
+  };
+  career.recentScores = [...existing, entry].slice(-10);
+}
+
 const DEFAULT_CAREER_STATS: CareerStats = {
   bestScore: 0,
   totalShotsMade: 0,
@@ -57,12 +113,14 @@ const DEFAULT_CAREER_STATS: CareerStats = {
   bestFastBreakMs: 0,
   bestFastBreakSplitsMs: [...DEFAULT_SPLITS],
   fastBreakContests: 0,
+  recentScores: [],
 };
 
 export function createEmptyCareerStats(): CareerStats {
   return {
     ...DEFAULT_CAREER_STATS,
     bestFastBreakSplitsMs: [...DEFAULT_SPLITS],
+    recentScores: [],
   };
 }
 
@@ -88,6 +146,7 @@ export function loadCareerStats(): CareerStats {
         bestFastBreakMs: Math.max(0, Math.min(3600000, Math.round(Number(parsed.bestFastBreakMs) || 0))),
         bestFastBreakSplitsMs: normalizeSplitsArray(parsed.bestFastBreakSplitsMs),
         fastBreakContests: Math.max(0, Math.round(Number(parsed.fastBreakContests) || 0)),
+        recentScores: normalizeRecentScores(parsed.recentScores),
       };
     }
 
@@ -97,11 +156,13 @@ export function loadCareerStats(): CareerStats {
     return {
       ...DEFAULT_CAREER_STATS,
       bestScore: legacyBest,
+      recentScores: [],
     };
   } catch {
     return {
       ...DEFAULT_CAREER_STATS,
       bestFastBreakSplitsMs: [...DEFAULT_SPLITS],
+      recentScores: [],
     };
   }
 }
@@ -287,7 +348,15 @@ export function saveInstantReplayEnabled(enabled: boolean): void {
 export function loadCameraMode(): CameraMode {
   try {
     const raw = localStorage.getItem(CAMERA_MODE_STORAGE_KEY);
-    return raw === 'PRO_STATIC' ? 'PRO_STATIC' : 'FOLLOW';
+    if (
+      raw === 'PRO_STATIC' ||
+      raw === 'CINEMATIC_WIDE' ||
+      raw === 'HOOP_CLOSEUP' ||
+      raw === 'FOLLOW'
+    ) {
+      return raw;
+    }
+    return 'FOLLOW';
   } catch {
     return 'FOLLOW';
   }
@@ -313,6 +382,24 @@ export function loadShotTrajectoryEnabled(): boolean {
 export function saveShotTrajectoryEnabled(enabled: boolean): void {
   try {
     localStorage.setItem(SHOT_TRAJECTORY_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadShotMeterEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(SHOT_METER_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function saveShotMeterEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(SHOT_METER_STORAGE_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage failures
   }
@@ -392,6 +479,127 @@ export function loadHapticIntensity(): HapticIntensity {
 export function saveHapticIntensity(intensity: HapticIntensity): void {
   try {
     localStorage.setItem(HAPTIC_INTENSITY_STORAGE_KEY, intensity);
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadCameraShakeIntensity(): number {
+  try {
+    const raw = localStorage.getItem(CAMERA_SHAKE_STORAGE_KEY);
+    if (raw === null) return 100;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 100;
+    return Math.max(0, Math.min(150, Math.round(parsed / 5) * 5));
+  } catch {
+    return 100;
+  }
+}
+
+export function saveCameraShakeIntensity(intensity: number): void {
+  try {
+    const clamped = Math.max(0, Math.min(150, Math.round(intensity / 5) * 5));
+    localStorage.setItem(CAMERA_SHAKE_STORAGE_KEY, String(clamped));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export const AVATAR_ACCENT_PRESETS: { hex: string; label: string }[] = [
+  { hex: '#00ffaa', label: 'Neon Mint' },
+  { hex: '#F97316', label: 'Blaze Orange' },
+  { hex: '#38BDF8', label: 'Electric Cyan' },
+  { hex: '#FDE047', label: 'Gold Rush' },
+  { hex: '#F43F5E', label: 'Crimson Pulse' },
+  { hex: '#A855F7', label: 'Royal Violet' },
+];
+
+export const DEFAULT_AVATAR_CUSTOMISATION: AvatarCustomisation = {
+  headbandStyle: 'CLASSIC',
+  eyewear: 'NONE',
+  shootingSleeve: 'FULL',
+  wristbands: 'BOTH',
+  kneeSleeves: 'BOTH',
+  accentColor: '#00ffaa',
+  jerseyNumber: '3',
+  jerseyName: '',
+};
+
+const VALID_ACCENTS = new Set(AVATAR_ACCENT_PRESETS.map((p) => p.hex));
+
+export function sanitizeJerseyName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/^@/, '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9 _.-]/g, '')
+    .replace(/\s+/g, ' ')
+    .trimStart()
+    .slice(0, 14);
+}
+
+export function normalizeAvatarCustomisation(raw: unknown): AvatarCustomisation {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_AVATAR_CUSTOMISATION };
+  }
+  const obj = raw as Partial<AvatarCustomisation>;
+  const headbandStyle =
+    obj.headbandStyle === 'CLASSIC' || obj.headbandStyle === 'WIDE' || obj.headbandStyle === 'NONE'
+      ? obj.headbandStyle
+      : DEFAULT_AVATAR_CUSTOMISATION.headbandStyle;
+  const eyewear =
+    obj.eyewear === 'NONE' || obj.eyewear === 'VISOR' || obj.eyewear === 'GOGGLES'
+      ? obj.eyewear
+      : DEFAULT_AVATAR_CUSTOMISATION.eyewear;
+  const shootingSleeve =
+    obj.shootingSleeve === 'FULL' ||
+    obj.shootingSleeve === 'FOREARM' ||
+    obj.shootingSleeve === 'NONE'
+      ? obj.shootingSleeve
+      : DEFAULT_AVATAR_CUSTOMISATION.shootingSleeve;
+  const wristbands =
+    obj.wristbands === 'BOTH' || obj.wristbands === 'SHOOTING' || obj.wristbands === 'NONE'
+      ? obj.wristbands
+      : DEFAULT_AVATAR_CUSTOMISATION.wristbands;
+  const kneeSleeves =
+    obj.kneeSleeves === 'BOTH' || obj.kneeSleeves === 'SINGLE' || obj.kneeSleeves === 'NONE'
+      ? obj.kneeSleeves
+      : DEFAULT_AVATAR_CUSTOMISATION.kneeSleeves;
+  const accentColor =
+    typeof obj.accentColor === 'string' && VALID_ACCENTS.has(obj.accentColor)
+      ? obj.accentColor
+      : DEFAULT_AVATAR_CUSTOMISATION.accentColor;
+  const rawNum = typeof obj.jerseyNumber === 'string' ? obj.jerseyNumber.replace(/\D/g, '') : '';
+  const parsedNum = rawNum ? Math.min(99, Math.max(0, parseInt(rawNum, 10))) : 3;
+  const jerseyNumber = rawNum.length > 0 && Number.isFinite(parsedNum) ? String(parsedNum) : '3';
+  const jerseyName = sanitizeJerseyName(obj.jerseyName).trim();
+
+  return {
+    headbandStyle,
+    eyewear,
+    shootingSleeve,
+    wristbands,
+    kneeSleeves,
+    accentColor,
+    jerseyNumber,
+    jerseyName,
+  };
+}
+
+export function loadAvatarCustomisation(): AvatarCustomisation {
+  try {
+    const raw = localStorage.getItem(AVATAR_CUSTOMISATION_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_AVATAR_CUSTOMISATION };
+    return normalizeAvatarCustomisation(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_AVATAR_CUSTOMISATION };
+  }
+}
+
+export function saveAvatarCustomisation(customisation: AvatarCustomisation): void {
+  try {
+    const normalized = normalizeAvatarCustomisation(customisation);
+    localStorage.setItem(AVATAR_CUSTOMISATION_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore storage failures
   }

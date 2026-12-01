@@ -92,7 +92,7 @@ export const EditUsernameModal: React.FC<EditUsernameModalProps> = ({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-40 flex items-center justify-center bg-[#05070B]/94 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#05070B]/96 p-4"
       onClick={(ev) => {
         if (ev.target === ev.currentTarget && !submitting) {
           onClose();

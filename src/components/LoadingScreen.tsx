@@ -20,13 +20,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
   checklist,
   onComplete,
 }) => {
-  const [minElapsed, setMinElapsed] = useState(false);
   const [exiting, setExiting] = useState(false);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setMinElapsed(true), 1050);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   const steps = [
     { key: 'fonts', label: 'Arena typography & HUD', done: checklist.fontsReady },
@@ -37,7 +31,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
 
   const completedCount = steps.filter((s) => s.done).length;
   const allReady = completedCount === steps.length;
-  const targetPct = allReady && minElapsed ? 100 : Math.min(94, 18 + completedCount * 19);
+  const targetPct = allReady ? 100 : Math.min(94, 18 + completedCount * 19);
 
   const [displayPct, setDisplayPct] = useState(12);
 
@@ -46,7 +40,7 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
     const tick = () => {
       setDisplayPct((prev) => {
         if (Math.abs(targetPct - prev) < 0.6) return targetPct;
-        return prev + (targetPct - prev) * 0.16;
+        return prev + (targetPct - prev) * 0.22;
       });
       raf = requestAnimationFrame(tick);
     };
@@ -55,23 +49,24 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({
   }, [targetPct]);
 
   useEffect(() => {
-    if (!allReady || !minElapsed || exiting) return;
+    if (!allReady || exiting) return;
+    if (displayPct < 99) return;
     const finishTimer = window.setTimeout(() => {
       setExiting(true);
-    }, 240);
+    }, 140);
     return () => window.clearTimeout(finishTimer);
-  }, [allReady, minElapsed, exiting]);
+  }, [allReady, displayPct, exiting]);
 
   useEffect(() => {
     if (!exiting) return;
     const doneTimer = window.setTimeout(() => {
       onComplete();
-    }, 320);
+    }, 300);
     return () => window.clearTimeout(doneTimer);
   }, [exiting, onComplete]);
 
   const activeStep =
-    steps.find((s) => !s.done)?.label ?? (minElapsed ? 'Stepping onto the hardwood' : 'Warming up racks');
+    steps.find((s) => !s.done)?.label ?? 'Stepping onto the hardwood';
 
   return (
     <motion.div

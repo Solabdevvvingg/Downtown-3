@@ -50,7 +50,7 @@ export const CrowdReactionOverlay: React.FC<CrowdReactionOverlayProps> = ({ reac
         }}
       >
         <div
-          className="relative rounded-[4px] bg-[#05070B]/98 border backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-2xl overflow-hidden"
+          className="relative rounded-[4px] bg-[#05070B]/98 border px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-2xl overflow-hidden"
           style={{
             borderColor: `${reaction.accentColor}F2`,
             boxShadow: `0 12px 38px ${reaction.accentColor}40`,
