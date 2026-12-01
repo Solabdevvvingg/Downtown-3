@@ -3510,19 +3510,20 @@ function drawBackgroundCallout(
   isMobilePerf = false
 ): void {
   const progress = Math.max(0, Math.min(1, 1 - c.life / c.maxLife));
-  const alpha = c.life < 0.25 ? c.life / 0.25 : 1;
+  const fadeAlpha = c.life < 0.24 ? c.life / 0.24 : 1;
+  const alpha = Math.max(0, Math.min(0.84, fadeAlpha * 0.84));
   const p = projectPoint(basis, {
     x: c.worldPos.x,
     y: c.worldPos.y,
-    z: c.worldPos.z + progress * 1.25,
+    z: c.worldPos.z + progress * 0.65,
   });
   if (!p.visible) return;
 
   const isCompact = viewportWidth < 560;
-  const distScale = Math.max(0.86, Math.min(1.22, p.scale / 13.5));
-  const mainSize = Math.round((isCompact ? 18 : 22) * distScale);
-  const subSize = Math.round((isCompact ? 10 : 11.5) * distScale);
-  const subOffset = Math.round(mainSize * 0.74);
+  const distScale = Math.max(0.84, Math.min(1.12, p.scale / 13.5));
+  const mainSize = Math.round((isCompact ? 13 : 15) * distScale);
+  const subSize = Math.round((isCompact ? 9 : 10) * distScale);
+  const subOffset = Math.round(mainSize * 0.95);
 
   // Guarantee alerts sit strictly above the top edge of the backboard across all racks & replay heights
   const oz = hoopPos.z - HOOP_POS.z;
@@ -3531,41 +3532,44 @@ function drawBackgroundCallout(
     y: hoopPos.y + (BACKBOARD_Y - HOOP_POS.y),
     z: BACKBOARD_TOP_Z + oz,
   });
-  const clearanceAboveBoard = c.subText ? subOffset + 12 : 12;
+  const clearanceAboveBoard = c.subText ? subOffset + 20 : 20;
   const maxAllowedCy = backboardTopProj.visible
     ? backboardTopProj.y - clearanceAboveBoard
-    : viewportHeight - 34;
-
-  const cx = Math.max(78, Math.min(viewportWidth - 78, p.x));
-  const cy = Math.max(20, Math.min(maxAllowedCy, p.y));
+    : viewportHeight - 36;
 
   ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.globalAlpha = alpha;
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
   if (!isMobilePerf) {
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-    ctx.shadowBlur = 10 * distScale;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+    ctx.shadowBlur = 4 * distScale;
   }
 
-  ctx.font = `800 ${mainSize}px "Syne", "Inter", system-ui, sans-serif`;
-  ctx.strokeStyle = '#030508';
-  ctx.lineWidth = isCompact ? 6 : 7.5;
-  ctx.strokeText(c.text, cx, cy);
+  ctx.font = `700 ${mainSize}px "Syne", "Inter", system-ui, sans-serif`;
+  const maxTextWidth = Math.max(120, viewportWidth - 28);
+  const measuredW = Math.min(maxTextWidth, ctx.measureText(c.text).width);
+  const padX = Math.max(28, measuredW * 0.5 + 14);
+  const cx = Math.max(padX, Math.min(viewportWidth - padX, p.x));
+  const cy = Math.max(22, Math.min(maxAllowedCy, p.y));
+
+  ctx.strokeStyle = 'rgba(3, 5, 8, 0.92)';
+  ctx.lineWidth = isCompact ? 3.5 : 4;
+  ctx.strokeText(c.text, cx, cy, maxTextWidth);
   ctx.fillStyle = c.color;
-  ctx.fillText(c.text, cx, cy);
+  ctx.fillText(c.text, cx, cy, maxTextWidth);
 
   if (c.subText) {
     const subY = cy + subOffset;
     if (!isMobilePerf) {
-      ctx.shadowBlur = 6;
+      ctx.shadowBlur = 3;
     }
-    ctx.font = `700 ${subSize}px "Space Mono", ui-monospace, monospace`;
-    ctx.strokeStyle = '#030508';
-    ctx.lineWidth = isCompact ? 4 : 4.5;
-    ctx.strokeText(c.subText, cx, subY);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(c.subText, cx, subY);
+    ctx.font = `600 ${subSize}px "Space Mono", ui-monospace, monospace`;
+    ctx.strokeStyle = 'rgba(3, 5, 8, 0.9)';
+    ctx.lineWidth = isCompact ? 3 : 3.5;
+    ctx.strokeText(c.subText, cx, subY, maxTextWidth);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.fillText(c.subText, cx, subY, maxTextWidth);
   }
   ctx.restore();
 }
@@ -3580,43 +3584,46 @@ function drawCallouts(
 ): void {
   if (callouts.length === 0) return;
   const isCompact = viewportWidth < 560;
-  const minTopY = Math.min(108, Math.round(viewportHeight * 0.22));
+  const minTopY = Math.min(96, Math.round(viewportHeight * 0.2));
+  const maxTextWidth = Math.max(120, viewportWidth - 28);
   ctx.save();
   for (const c of callouts) {
     const progress = 1 - c.life / c.maxLife;
-    const alpha = c.life < 0.25 ? c.life / 0.25 : 1;
+    const fadeAlpha = c.life < 0.24 ? c.life / 0.24 : 1;
     const p = projectPoint(basis, {
       x: c.worldPos.x,
       y: c.worldPos.y,
-      z: c.worldPos.z + progress * 2.4,
+      z: c.worldPos.z + progress * 1.1,
     });
     if (!p.visible) continue;
 
-    const cx = Math.max(84, Math.min(viewportWidth - 84, p.x));
-    const cy = Math.max(minTopY, p.y);
-
-    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.globalAlpha = Math.max(0, Math.min(0.84, fadeAlpha * 0.84));
     ctx.textAlign = 'center';
     ctx.lineJoin = 'round';
     if (!isMobilePerf) {
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-      ctx.shadowBlur = 8;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+      ctx.shadowBlur = 4;
     }
-    ctx.font = `800 ${isCompact ? 20 : 24}px "Syne", "Inter", system-ui, sans-serif`;
-    ctx.strokeStyle = '#030508';
-    ctx.lineWidth = isCompact ? 6 : 7.5;
-    ctx.strokeText(c.text, cx, cy);
+    ctx.font = `700 ${isCompact ? 13 : 15}px "Syne", "Inter", system-ui, sans-serif`;
+    const measuredW = Math.min(maxTextWidth, ctx.measureText(c.text).width);
+    const padX = Math.max(28, measuredW * 0.5 + 14);
+    const cx = Math.max(padX, Math.min(viewportWidth - padX, p.x));
+    const cy = Math.max(minTopY, p.y);
+
+    ctx.strokeStyle = 'rgba(3, 5, 8, 0.92)';
+    ctx.lineWidth = isCompact ? 3.5 : 4;
+    ctx.strokeText(c.text, cx, cy, maxTextWidth);
     ctx.fillStyle = c.color;
-    ctx.fillText(c.text, cx, cy);
+    ctx.fillText(c.text, cx, cy, maxTextWidth);
 
     if (c.subText) {
-      const subY = cy + (isCompact ? 16 : 19);
-      ctx.font = `700 ${isCompact ? 11 : 13}px "Space Mono", ui-monospace, monospace`;
-      ctx.strokeStyle = '#030508';
-      ctx.lineWidth = isCompact ? 4.5 : 5;
-      ctx.strokeText(c.subText, cx, subY);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fillText(c.subText, cx, subY);
+      const subY = cy + (isCompact ? 13 : 15);
+      ctx.font = `600 ${isCompact ? 9 : 10}px "Space Mono", ui-monospace, monospace`;
+      ctx.strokeStyle = 'rgba(3, 5, 8, 0.9)';
+      ctx.lineWidth = isCompact ? 3 : 3.5;
+      ctx.strokeText(c.subText, cx, subY, maxTextWidth);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+      ctx.fillText(c.subText, cx, subY, maxTextWidth);
     }
   }
   ctx.restore();

@@ -240,26 +240,26 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
       }
 
       const calloutText = highlight.isBuzzerBeater
-        ? `BUZZER BEATER! +${highlight.pointsAwarded}`
+        ? `BUZZER +${highlight.pointsAwarded}`
         : highlight.hadRimHang
-          ? `SHOOTER’S ROLL! +${highlight.pointsAwarded}`
+          ? `ROLL +${highlight.pointsAwarded}`
           : highlight.isMoney
-            ? `MONEY BALL! +${highlight.pointsAwarded}`
+            ? `MONEY +${highlight.pointsAwarded}`
             : highlight.isSwish
-              ? `SWISH! +${highlight.pointsAwarded}`
-              : `GOOD! +${highlight.pointsAwarded}`;
+              ? `SWISH +${highlight.pointsAwarded}`
+              : `+${highlight.pointsAwarded}`;
+      s.callouts = [];
       s.callouts.push({
         id: s.nextCalloutId++,
         text: calloutText,
-        subText: `${highlight.multiplier}× MULTIPLIER · STREAK ${highlight.streakAtMake}`,
         color: headline.accent,
         worldPos: {
           x: highlight.hoopPos.x,
           y: highlight.hoopPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-          z: highlight.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
+          z: highlight.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 1.1,
         },
-        life: 1.4,
-        maxLife: 1.4,
+        life: 0.95,
+        maxLife: 0.95,
         behindBackboard: true,
       });
 
@@ -447,7 +447,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
         }
         if (!cachedCtx) {
           cachedCtx =
-            canvas.getContext('2d', { alpha: true, desynchronized: true }) ??
+            canvas.getContext('2d', { alpha: true }) ??
             canvas.getContext('2d');
         }
         if (cachedCtx) {
@@ -636,7 +636,7 @@ export const HighlightReplayModal: React.FC<HighlightReplayModalProps> = ({
             aria-hidden="true"
             className="pointer-events-none absolute inset-0"
           />
-          <canvas ref={canvasRef} className="relative z-[1] block w-full h-full" />
+          <canvas ref={canvasRef} className="relative z-[1] block w-full h-full bg-transparent" />
 
           {/* Subtle Top-Left Replay Mode Readout */}
           <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2 text-[10px] font-mono font-bold tracking-wider text-[#FFFFFF] bg-[#05070B]/98 px-2.5 py-1 rounded-[2px] border border-white/35 shadow-lg">

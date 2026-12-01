@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { AtSign, Check, X } from 'lucide-react';
+import { AtSign, Check, Trash2, X } from 'lucide-react';
 import {
+  formatCloudError,
   isUsernameAvailable,
-  updateUserUsernameAtomic,
+  updateUserUsername,
   validateUsername,
-} from '../firebase';
+} from '../lib/cloud';
 import { UserProfile } from '../game/types';
 
 interface EditUsernameModalProps {
@@ -14,6 +15,7 @@ interface EditUsernameModalProps {
   onSaveAccountProfile: (updated: UserProfile) => void;
   onSaveGuestName: (name: string) => void;
   onOpenAuth?: () => void;
+  onDeleteProfileAndData?: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -23,12 +25,15 @@ export const EditUsernameModal: React.FC<EditUsernameModalProps> = ({
   onSaveAccountProfile,
   onSaveGuestName,
   onOpenAuth,
+  onDeleteProfileAndData,
   onClose,
 }) => {
   const isAccount = Boolean(userProfile);
   const initialValue = userProfile ? userProfile.username : guestName;
   const [inputValue, setInputValue] = useState(initialValue);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (ev: React.FormEvent) => {
@@ -69,7 +74,7 @@ export const EditUsernameModal: React.FC<EditUsernameModalProps> = ({
           return;
         }
       }
-      const updated = await updateUserUsernameAtomic(
+      const updated = await updateUserUsername(
         userProfile.uid,
         userProfile.username,
         trimmed
@@ -210,6 +215,67 @@ export const EditUsernameModal: React.FC<EditUsernameModalProps> = ({
               >
                 Sign In with Google
               </button>
+            </div>
+          )}
+
+          {onDeleteProfileAndData && (
+            <div className="pt-3 border-t border-white/25">
+              {confirmDelete ? (
+                <div className="bg-[#18070A] border border-[#FCA5A5]/80 rounded-[2px] p-3 space-y-2.5">
+                  <p className="text-[11px] text-[#FEE2E2] leading-relaxed">
+                    {isAccount && userProfile
+                      ? `Permanently delete @${userProfile.username}'s profile, career stats, PVP rankings, friendships, owned leagues, and local data?`
+                      : 'Permanently delete your local shooter profile, career stats, and preferences from this device?'}
+                  </p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmDelete(false)}
+                      className="min-h-[36px] px-3 py-1 rounded-[2px] bg-[#141824] border border-white/35 font-mono text-[10px] font-bold uppercase text-[#FFFFFF] cursor-pointer disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={async () => {
+                        if (deleting) return;
+                        setDeleting(true);
+                        setError(null);
+                        try {
+                          await onDeleteProfileAndData();
+                        } catch (err) {
+                          setError(formatCloudError(err));
+                          setDeleting(false);
+                        }
+                      }}
+                      className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1 rounded-[2px] bg-[#DC2626] hover:bg-[#EF4444] font-mono text-[10px] font-bold uppercase text-[#FFFFFF] cursor-pointer disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{deleting ? 'Deleting...' : 'Confirm Delete'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#F8FAFC]">
+                    {isAccount ? 'Erase cloud profile & all data' : 'Erase local profile & data'}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      setError(null);
+                      setConfirmDelete(true);
+                    }}
+                    className="inline-flex items-center gap-1 font-mono text-[11px] font-bold uppercase tracking-wider text-[#FCA5A5] hover:text-[#FEE2E2] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Delete Profile &amp; Data</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </form>

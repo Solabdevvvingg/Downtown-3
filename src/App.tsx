@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { Clock, Swords, X } from 'lucide-react';
 import { AuthPage } from './components/AuthPage';
 import { AvatarCustomiseModal } from './components/AvatarCustomiseModal';
@@ -16,26 +15,32 @@ import { HighlightReplayModal } from './components/HighlightReplayModal';
 import { LeaguesModal } from './components/LeaguesModal';
 import { LoadingChecklist, LoadingScreen } from './components/LoadingScreen';
 import { PauseModal } from './components/PauseModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { PvpIntroOverlay } from './components/PvpIntroOverlay';
 import { findRivalryForUsername, RivalBadgeIcon } from './components/RivalBadgeIcon';
 import { SettingsPage } from './components/SettingsPage';
 import { TitleOverlay } from './components/TitleOverlay';
 import {
   acceptFriendRequest,
-  auth,
+  AuthUser,
   declineOrRemoveFriendship,
+  deleteUserAccountAndData,
   fetchUserProfile,
   fetchUserRivalries,
+  formatCloudError,
+  getCachedCurrentUser,
   mergeCareerStats,
   mergeRivalries,
   recordLeagueMatchResult,
   sendFriendRequest,
   sendFriendRequestByUsername,
+  signOutCurrentUser,
+  subscribeAuthState,
   subscribeToFriendships,
-  syncCareerStatsToFirestore,
-  syncPvpGlobalRankingToFirestore,
-  syncRivalryToFirestore,
-} from './firebase';
+  syncCareerStatsToCloud,
+  syncPvpGlobalRanking,
+  syncRivalryToCloud,
+} from './lib/cloud';
 import { soundEngine } from './game/audio';
 import {
   BACKBOARD_TOP_Z,
@@ -83,7 +88,9 @@ import { renderArena, renderArenaHudOverlay, RenderState } from './game/renderer
 import { ThreeCourtEngine } from './game/three/courtScene';
 import {
   appendRecentContestScore,
+  clearAllUserLocalData,
   createEmptyCareerStats,
+  DEFAULT_AVATAR_CUSTOMISATION,
   loadAudioMuted,
   loadAudioVolume,
   loadAvatarCustomisation,
@@ -755,7 +762,7 @@ export default function App() {
   const wsConnectedRef = useRef(false);
   const [playerName, setPlayerName] = useState(initialGuestName.current);
   const playerNameRef = useRef(initialGuestName.current);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const userProfileRef = useRef<UserProfile | null>(null);
   const [profileSyncing, setProfileSyncing] = useState(false);
@@ -1055,7 +1062,7 @@ export default function App() {
     saveCareerStats(career);
     const activeUid = userProfileRef.current?.uid;
     if (activeUid) {
-      void syncCareerStatsToFirestore(activeUid, career).catch((err: unknown) => {
+      void syncCareerStatsToCloud(activeUid, career).catch((err: unknown) => {
         console.error('Failed to sync career stats:', err);
       });
     }
@@ -1135,7 +1142,7 @@ export default function App() {
         merged.fastBreakContests !== (profile.fastBreakContests ?? 0) ||
         splitsChanged
       ) {
-        void syncCareerStatsToFirestore(profile.uid, merged).catch((err: unknown) => {
+        void syncCareerStatsToCloud(profile.uid, merged).catch((err: unknown) => {
           console.error('Failed to merge career stats to cloud:', err);
         });
       }
@@ -1153,7 +1160,7 @@ export default function App() {
               ? remoteRec.wins + remoteRec.losses + remoteRec.draws
               : 0;
             if (!remoteRec || localTotal > remoteTotal || localRec.lastPlayedAt > remoteRec.lastPlayedAt) {
-              void syncRivalryToFirestore(profile.uid, localRec).catch((err: unknown) => {
+              void syncRivalryToCloud(profile.uid, localRec).catch((err: unknown) => {
                 console.error('Failed to merge rivalry to cloud:', err);
               });
             }
@@ -1172,7 +1179,7 @@ export default function App() {
   );
 
   const syncUserProfileFromAuth = useCallback(
-    async (user: User) => {
+    async (user: AuthUser) => {
       setProfileSyncing(true);
       setProfileLoadError(null);
       try {
@@ -1186,22 +1193,9 @@ export default function App() {
         }
       } catch (err) {
         console.error('Error loading user profile:', err);
-        let readable = 'Could not reach Firestore to load your shooter profile. Check your connection and retry.';
-        const rawMsg = err instanceof Error ? err.message : String(err);
-        try {
-          const parsed = JSON.parse(rawMsg) as { error?: string };
-          if (parsed && typeof parsed.error === 'string') {
-            if (parsed.error.includes('Quota exceeded')) {
-              readable = 'Daily Firestore quota exceeded. Quota resets tomorrow.';
-            } else if (parsed.error.includes('client is offline')) {
-              readable = 'Firestore appears offline. Check your connection or VPN/Brave Shields and retry.';
-            } else {
-              readable = `Could not load profile: ${parsed.error}`;
-            }
-          }
-        } catch {
-          if (rawMsg) readable = rawMsg;
-        }
+        const readable =
+          formatCloudError(err) ||
+          'Could not load your shooter profile. Check your connection and retry.';
         setUserProfile(null);
         userProfileRef.current = null;
         setProfileLoadError(readable);
@@ -1219,7 +1213,7 @@ export default function App() {
 
   const handleSignOut = useCallback(async () => {
     try {
-      await signOut(auth);
+      await signOutCurrentUser();
       setUserProfile(null);
       userProfileRef.current = null;
       setProfileLoadError(null);
@@ -1251,7 +1245,7 @@ export default function App() {
     }
   }, [syncHud]);
 
-  // Subscribe to persistent Firestore friendships while authenticated
+  // Subscribe to persistent friendships while authenticated
   useEffect(() => {
     if (!userProfile?.uid) {
       setFriendships([]);
@@ -1306,10 +1300,10 @@ export default function App() {
     }, 4200);
   }, []);
 
-  // Firebase Auth listener
+  // Auth state listener
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
+    const unsubscribe = subscribeAuthState(async (user) => {
+      setAuthUser(user);
       if (!user) {
         setUserProfile(null);
         userProfileRef.current = null;
@@ -1366,8 +1360,9 @@ export default function App() {
     }
 
     if (loadingRunId > 1) {
-      if (auth.currentUser) {
-        void syncUserProfileFromAuth(auth.currentUser).finally(() => {
+      const current = getCachedCurrentUser();
+      if (current) {
+        void syncUserProfileFromAuth(current).finally(() => {
           if (cancelled) return;
           setLoadingChecklist((prev) => (prev.accountReady ? prev : { ...prev, accountReady: true }));
         });
@@ -1655,14 +1650,17 @@ export default function App() {
     subText?: string,
     behindBackboard = false
   ) => {
+    if (behindBackboard) {
+      e.callouts = e.callouts.filter((c) => !c.behindBackboard);
+    }
     e.callouts.push({
       id: e.nextCalloutId++,
       text,
       subText,
       color,
       worldPos: { ...worldPos },
-      life: 1.15,
-      maxLife: 1.15,
+      life: 0.78,
+      maxLife: 0.78,
       behindBackboard,
     });
   };
@@ -2021,7 +2019,7 @@ export default function App() {
                 saveRivalries(e.rivalries);
                 const activeUid = userProfileRef.current?.uid;
                 if (activeUid) {
-                  void syncRivalryToFirestore(activeUid, updatedRivalry).catch((err: unknown) => {
+                  void syncRivalryToCloud(activeUid, updatedRivalry).catch((err: unknown) => {
                     console.error('Failed to sync rivalry record:', err);
                   });
                   if (match.leagueId && !e.leagueResultRecorded && userProfileRef.current) {
@@ -2048,7 +2046,7 @@ export default function App() {
                   : match.winnerId === e.myPlayerId
                     ? 'WIN'
                     : 'LOSS';
-                void syncPvpGlobalRankingToFirestore(
+                void syncPvpGlobalRanking(
                   userProfileRef.current.uid,
                   userProfileRef.current.username,
                   e.courtTheme,
@@ -2414,6 +2412,71 @@ export default function App() {
     syncHud();
   }, [syncHud]);
 
+  const handleDeleteProfileAndData = useCallback(async () => {
+    if (getCachedCurrentUser() || userProfileRef.current) {
+      await deleteUserAccountAndData();
+    }
+
+    pvpClient.leaveRoom();
+    pvpClient.leaveQueue();
+    setInQueue(false);
+
+    clearAllUserLocalData();
+
+    const e = engineRef.current;
+    const empty = createEmptyCareerStats();
+    e.career = empty;
+    e.contestStartCareer = { ...empty };
+    e.bestScore = 0;
+    e.streakRecordBaseline = 2;
+    e.sessionBestScore = 0;
+    e.sessionBestStreak = 0;
+    e.rivalries = {};
+    e.lastHighlight = null;
+    e.bestContestHighlight = null;
+    e.moneyRack = DEFAULT_MONEY_RACK_INDEX;
+    e.courtTheme = 'wooden_gym';
+    e.ballSkin = 'classic_leather';
+    e.avatarCustomisation = { ...DEFAULT_AVATAR_CUSTOMISATION };
+    e.cameraMode = 'FOLLOW';
+    e.cameraShakeIntensity = 100;
+    e.shotSensitivity = 1.0;
+    e.shotTrajectoryEnabled = false;
+    e.shotMeterEnabled = true;
+    e.instantReplayEnabled = true;
+    e.shooterDisplayName = 'Shooter';
+    e.pvpMatch = null;
+
+    setHapticIntensity('MEDIUM');
+    e.hapticIntensity = 'MEDIUM';
+    soundEngine.setVolume(100);
+    soundEngine.setMuted(false);
+
+    setUserProfile(null);
+    userProfileRef.current = null;
+    setProfileLoadError(null);
+    setProfileSyncing(false);
+    setActiveLeague(null);
+    setPlayerName('Shooter');
+    playerNameRef.current = 'Shooter';
+    setFriendships([]);
+    setFriendStatuses({});
+    setIncomingInvite(null);
+    setOutgoingInvite(null);
+    setShowEditUsername(false);
+    setShowAuthOverlay(false);
+
+    pvpClient.setProfile(
+      'Shooter',
+      e.moneyRack,
+      { wins: 0, losses: 0, draws: 0 },
+      null,
+      buildServerProfileStats(empty)
+    );
+
+    syncHud();
+  }, [syncHud]);
+
   const handleQuitToTitle = useCallback(() => {
     const e = engineRef.current;
     setActiveHighlight(null);
@@ -2569,13 +2632,6 @@ export default function App() {
           18,
           '#6EE7B7',
           6.8
-        );
-        addCallout(
-          e,
-          'SECOND WIND! +10% STAMINA',
-          '#6EE7B7',
-          { x: e.shooterPos.x, y: e.shooterPos.y, z: 9.4 },
-          '3× PERFECT RELEASES'
         );
       }
     } else if (launch.timingQuality === 'MAKE') {
@@ -2957,7 +3013,7 @@ export default function App() {
           setLoadingChecklist({
             fontsReady: false,
             arenaReady: false,
-            accountReady: auth.currentUser === null,
+            accountReady: getCachedCurrentUser() === null,
             lobbyReady: wsConnectedRef.current,
           });
           setLoadingState({ visible: true, reason: 'LONG_AWAY' });
@@ -3098,7 +3154,7 @@ export default function App() {
           ctx = canvasCtxCacheRef.current.ctx;
         } else {
           ctx =
-            canvas.getContext('2d', { alpha: true, desynchronized: true }) ??
+            canvas.getContext('2d', { alpha: true }) ??
             canvas.getContext('2d');
           if (ctx) {
             canvasCtxCacheRef.current = { canvas, ctx };
@@ -3292,12 +3348,12 @@ export default function App() {
                 );
                 addCallout(
                   e,
-                  'HOOP SHIFT!',
+                  'HOOP SHIFT',
                   '#FDE047',
                   {
                     x: e.hoopTargetPos.x,
                     y: e.hoopTargetPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-                    z: e.hoopTargetPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
+                    z: e.hoopTargetPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 1.1,
                   },
                   undefined,
                   true
@@ -3705,14 +3761,14 @@ export default function App() {
                   triggerRimHangHaptic();
                   addCallout(
                     e,
-                    'RIM HANG...',
+                    'RIM HANG',
                     '#FEF08A',
                     {
                       x: e.hoopPos.x,
                       y: e.hoopPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-                      z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
+                      z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 1.1,
                     },
-                    'HOLD YOUR BREATH',
+                    undefined,
                     true
                   );
                 },
@@ -3776,13 +3832,6 @@ export default function App() {
                           22,
                           '#38BDF8',
                           7.4
-                        );
-                        addCallout(
-                          e,
-                          `CLUTCH RECOVERY! +${restoredPct}% STAMINA`,
-                          '#38BDF8',
-                          { x: e.shooterPos.x, y: e.shooterPos.y, z: 9.8 },
-                          `${e.lowStaminaMakeStreak}× MAKES UNDER FATIGUE`
                         );
                       }
                     }
@@ -3885,23 +3934,14 @@ export default function App() {
                   );
 
                   const label = b.isBuzzerBeater
-                    ? `BUZZER BEATER! +${pointsEarned}`
+                    ? `BUZZER +${pointsEarned}`
                     : b.hadRimHang
-                      ? `SHOOTER’S ROLL! +${pointsEarned}`
+                      ? `ROLL +${pointsEarned}`
                       : b.isMoney
-                        ? `MONEY BALL! +${pointsEarned}`
+                        ? `MONEY +${pointsEarned}`
                         : isCleanSwish
-                          ? `SWISH! +${pointsEarned}`
-                          : `GOOD! +${pointsEarned}`;
-                  const subParts: string[] = [];
-                  if (activeMult > 1) {
-                    subParts.push(`${activeMult}x MULT`);
-                  }
-                  if (streakBonusPts > 0) {
-                    subParts.push(`+${streakBonusPts} STREAK BONUS`);
-                  }
-                  subParts.push(`NEXT ${e.multiplier}x`);
-                  const sub = subParts.join(' · ');
+                          ? `SWISH +${pointsEarned}`
+                          : `+${pointsEarned}`;
                   addCallout(
                     e,
                     label,
@@ -3909,22 +3949,15 @@ export default function App() {
                     {
                       x: e.hoopPos.x,
                       y: e.hoopPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-                      z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
+                      z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 1.1,
                     },
-                    sub,
+                    undefined,
                     true
                   );
 
                   const nextDiff = getDifficultyForStreak(e.streak);
                   if (e.mode !== 'PRACTICE' && nextDiff.level > prevDiff.level) {
                     soundEngine.playDifficultyUp(nextDiff.level);
-                    addCallout(
-                      e,
-                      `${nextDiff.label.toUpperCase()}!`,
-                      '#FDBA74',
-                      { x: e.shooterPos.x, y: e.shooterPos.y, z: 9.2 },
-                      `DIFFICULTY LV.${nextDiff.level} · FASTER METER`
-                    );
                   }
 
                   const priorityScore =
@@ -3995,30 +4028,18 @@ export default function App() {
                     triggerBuzzerHaptic();
                     addCallout(
                       e,
-                      'HEAT CHECK ENDED!',
+                      'HEAT CHECK OVER',
                       '#FECACA',
                       {
                         x: e.hoopPos.x,
                         y: e.hoopPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-                        z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
+                        z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 1.1,
                       },
-                      prevStreak > 0 ? `FINAL STREAK: ${prevStreak}` : 'STREAK ENDED ON MISS',
+                      undefined,
                       true
                     );
                   } else if (hadStreak) {
                     soundEngine.playCrowdGroan(b.rackIndex, prevStreak);
-                    addCallout(
-                      e,
-                      'STREAK BROKEN',
-                      '#FECACA',
-                      {
-                        x: e.hoopPos.x,
-                        y: e.hoopPos.y + (BACKBOARD_Y - HOOP_POS.y) - 0.45,
-                        z: e.hoopPos.z + (BACKBOARD_TOP_Z - HOOP_POS.z) + 0.9,
-                      },
-                      'MULTIPLIER RESET TO 1x',
-                      true
-                    );
                   }
                   if (e.lastShotTrajectory && e.lastShotTrajectory.ballId === b.id) {
                     e.lastShotTrajectory.outcome = 'MISSED';
@@ -4438,7 +4459,7 @@ export default function App() {
             onPointerCancel={handleCanvasPointerUp}
             onLostPointerCapture={handleCanvasPointerUp}
             onContextMenu={(e) => e.preventDefault()}
-            className="relative z-[2] block w-full h-full touch-none cursor-pointer"
+            className="relative z-[2] block w-full h-full touch-none cursor-pointer bg-transparent"
           />
         </div>
       </div>
@@ -4635,6 +4656,7 @@ export default function App() {
             onSignOut={handleSignOut}
             onResetDefaults={handleResetSettingsToDefaults}
             onClearLocalProgress={handleClearLocalProgress}
+            onDeleteProfileAndData={handleDeleteProfileAndData}
           />
         )}
       </AnimatePresence>
@@ -4694,18 +4716,18 @@ export default function App() {
         (hud.phase === 'TITLE' || hud.phase === 'GAME_OVER') && (
           <AuthPage
             mode={
-              firebaseUser && !userProfile
+              authUser && !userProfile
                 ? profileLoadError
                   ? 'PROFILE_ERROR'
                   : 'USERNAME_SETUP'
                 : 'AUTH'
             }
-            firebaseUser={firebaseUser}
+            authUser={authUser}
             career={hud.career}
             profileSyncing={profileSyncing}
             profileLoadError={profileLoadError}
             onRetryProfileLoad={() => {
-              const current = auth.currentUser;
+              const current = getCachedCurrentUser();
               if (current) {
                 void syncUserProfileFromAuth(current);
               }
@@ -4975,6 +4997,7 @@ export default function App() {
             onSaveAccountProfile={handleUpdatedAccountProfile}
             onSaveGuestName={handleChangePlayerName}
             onOpenAuth={handleOpenAuth}
+            onDeleteProfileAndData={handleDeleteProfileAndData}
             onClose={() => setShowEditUsername(false)}
           />
         )}
@@ -5146,6 +5169,8 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      <OfflineIndicator />
     </main>
   );
 }

@@ -123,12 +123,18 @@ export const ThreeAvatarPreview: React.FC<ThreeAvatarPreviewProps> = ({
 
     const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 80);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envRT = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envRT.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch {
+      envRT = null;
+      scene.environment = null;
+    }
 
     const hemi = new THREE.HemisphereLight('#a5c8ff', '#1b2030', 0.72);
     scene.add(hemi);
@@ -301,7 +307,7 @@ export const ThreeAvatarPreview: React.FC<ThreeAvatarPreviewProps> = ({
       trimRingGeo.dispose();
       trimRingMat.dispose();
       woodTex.dispose();
-      envRT.dispose();
+      envRT?.dispose();
       if (dom.parentElement === container) {
         container.removeChild(dom);
       }

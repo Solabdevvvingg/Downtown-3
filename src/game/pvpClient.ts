@@ -34,6 +34,7 @@ export interface PvpClientHandlers {
 class PvpClient {
   private ws: WebSocket | null = null;
   private handlers: PvpClientHandlers = {};
+  private friendsChangedListeners = new Set<() => void>();
   private reconnectTimer: number | null = null;
   private intentionalClose = false;
   public playerId: string | null = null;
@@ -41,6 +42,13 @@ class PvpClient {
 
   public setHandlers(handlers: PvpClientHandlers): void {
     this.handlers = handlers;
+  }
+
+  public addFriendsChangedListener(listener: () => void): () => void {
+    this.friendsChangedListeners.add(listener);
+    return () => {
+      this.friendsChangedListeners.delete(listener);
+    };
   }
 
   public connect(): void {
@@ -99,6 +107,11 @@ class PvpClient {
         case 'pvp:friend_statuses':
           if (p.statuses && typeof p.statuses === 'object') {
             this.handlers.onFriendStatuses?.(p.statuses as Record<string, FriendPresence>);
+          }
+          break;
+        case 'friends:updated':
+          for (const listener of this.friendsChangedListeners) {
+            listener();
           }
           break;
         case 'pvp:match_invite_sent':

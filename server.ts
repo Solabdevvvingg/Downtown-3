@@ -1,9 +1,9 @@
 import express from 'express';
-import fs from 'fs';
 import { createServer } from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { createApiRouter } from './src/routes/api.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -242,6 +242,15 @@ function notifyWatchersOfUid(uid: string | null): void {
   for (const s of sessions.values()) {
     if (s.watchedFriendUids.includes(uid)) {
       sendFriendStatuses(s);
+    }
+  }
+}
+
+function notifyFriendshipsUpdated(uids: string[]): void {
+  const unique = new Set(uids.filter(Boolean));
+  for (const uid of unique) {
+    for (const s of getSessionsByUid(uid)) {
+      sendJson(s.ws, 'friends:updated', {});
     }
   }
 }
@@ -589,102 +598,25 @@ async function bootstrap() {
   const app = express();
   const server = createServer(app);
 
-  let firebaseAppletConfig: Record<string, string> = {};
-  try {
-    const rawConfig = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-    firebaseAppletConfig = JSON.parse(rawConfig) as Record<string, string>;
-  } catch (err) {
-    console.warn('Could not read firebase-applet-config.json for auth proxy:', err);
-  }
+  app.use(
+    '/api',
+    createApiRouter({
+      onFriendshipsChanged: (uids) => notifyFriendshipsUpdated(uids),
+    })
+  );
 
-  const upstreamAuthHost = firebaseAppletConfig.authDomain || '';
-
-  app.get('/__/firebase/init.json', (req, res) => {
-    const host = req.get('x-forwarded-host') || req.get('host');
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      ...firebaseAppletConfig,
-      authDomain: host || firebaseAppletConfig.authDomain || '',
-    });
-  });
-
-  app.all('/__/auth/*', express.raw({ type: '*/*', limit: '1mb' }), async (req, res) => {
-    if (!upstreamAuthHost) {
-      res.status(500).send('Firebase authDomain is not configured.');
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const parsedUrl = new URL(req.url || '/', 'http://localhost');
+      if (parsedUrl.pathname !== '/ws') return;
+    } catch {
       return;
     }
-
-    try {
-      const targetUrl = `https://${upstreamAuthHost}${req.originalUrl}`;
-      const forwardHeaders: Record<string, string> = {
-        host: upstreamAuthHost,
-        'accept-encoding': 'identity',
-      };
-
-      const passthroughHeaders = ['accept', 'accept-language', 'content-type', 'cookie', 'user-agent'];
-      for (const name of passthroughHeaders) {
-        const value = req.get(name);
-        if (value) forwardHeaders[name] = value;
-      }
-
-      const hasBody =
-        req.method !== 'GET' &&
-        req.method !== 'HEAD' &&
-        Buffer.isBuffer(req.body) &&
-        req.body.length > 0;
-
-      const upstreamRes = await fetch(targetUrl, {
-        method: req.method,
-        headers: forwardHeaders,
-        body: hasBody ? new Uint8Array(req.body) : undefined,
-        redirect: 'manual',
-      });
-
-      res.status(upstreamRes.status);
-
-      const safeResHeaders = [
-        'content-type',
-        'cache-control',
-        'pragma',
-        'expires',
-        'x-content-type-options',
-        'referrer-policy',
-      ];
-      for (const name of safeResHeaders) {
-        const val = upstreamRes.headers.get(name);
-        if (val) res.setHeader(name, val);
-      }
-
-      const location = upstreamRes.headers.get('location');
-      if (location) {
-        const currentProto = req.get('x-forwarded-proto') || req.protocol || 'https';
-        const currentHost = req.get('x-forwarded-host') || req.get('host');
-        const rewritten = currentHost
-          ? location.replace(`https://${upstreamAuthHost}`, `${currentProto}://${currentHost}`)
-          : location;
-        res.setHeader('location', rewritten);
-      }
-
-      const getSetCookie = (upstreamRes.headers as Headers & { getSetCookie?: () => string[] })
-        .getSetCookie;
-      if (typeof getSetCookie === 'function') {
-        const cookies = getSetCookie.call(upstreamRes.headers).map((cookie) =>
-          cookie.replace(/;\s*Domain=[^;]+/gi, '')
-        );
-        if (cookies.length > 0) {
-          res.setHeader('set-cookie', cookies);
-        }
-      }
-
-      const payload = Buffer.from(await upstreamRes.arrayBuffer());
-      res.send(payload);
-    } catch (err) {
-      console.error('Firebase auth proxy error:', err);
-      res.status(502).send('Upstream Firebase Auth handler could not be reached.');
-    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
-
-  const wss = new WebSocketServer({ server, path: '/ws' });
 
   wss.on('connection', (ws) => {
     const id = genId('player');
@@ -1225,7 +1157,17 @@ async function bootstrap() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ...(process.env.DISABLE_HMR === 'true'
+          ? { hmr: false }
+          : {
+              ws: {
+                server,
+                path: '/vite-hmr',
+              },
+            }),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

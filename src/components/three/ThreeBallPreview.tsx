@@ -60,12 +60,18 @@ export const ThreeBallPreview: React.FC<ThreeBallPreviewProps> = ({ ballSkin }) 
     camera.position.set(0, 0.65, 3.25);
     camera.lookAt(0, 0.02, 0);
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envRT = pmrem.fromScene(roomEnv, 0.04);
-    scene.environment = envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    let envRT: THREE.WebGLRenderTarget | null = null;
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      envRT = pmrem.fromScene(roomEnv, 0.04);
+      scene.environment = envRT.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch {
+      envRT = null;
+      scene.environment = null;
+    }
 
     const hemi = new THREE.HemisphereLight('#b5d0ff', '#161b26', 0.72);
     scene.add(hemi);
@@ -198,7 +204,7 @@ export const ThreeBallPreview: React.FC<ThreeBallPreviewProps> = ({ ballSkin }) 
       haloMat.dispose();
       ringGeo.dispose();
       ringMat.dispose();
-      envRT.dispose();
+      envRT?.dispose();
       if (dom.parentElement === container) {
         container.removeChild(dom);
       }

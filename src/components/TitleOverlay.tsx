@@ -22,7 +22,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { fetchGlobalRankings } from '../firebase';
+import { fetchGlobalRankings } from '../lib/cloud';
 import { HALF_COURT_RACK_INDEX, RACK_CONFIGS } from '../game/constants';
 import { COURT_THEMES, getCourtThemeConfig, getUnlockedCourtsCount } from '../game/courts';
 import { CAREER_MILESTONES, getUnlockedMilestonesCount } from '../game/milestones';
@@ -41,6 +41,7 @@ import {
   UserProfile,
 } from '../game/types';
 import { findRivalryForUsername, RivalBadgeIcon } from './RivalBadgeIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleOverlayProps {
   mode: GameMode;
@@ -443,6 +444,8 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         </>
       )}
 
+      <PWAInstallButton variant="header" compact={compact} />
+
       <button
         type="button"
         onClick={onToggleMute}
@@ -716,7 +719,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       {!userProfile ? (
         <div className="bg-[#05070B] border border-white/30 rounded-[4px] p-4 space-y-3">
           <div className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#00ffaa]">
-            Firebase Worldwide PVP Leaderboard
+            Worldwide PVP Leaderboard
           </div>
           <p className="text-xs text-[#F8FAFC] leading-relaxed">
             Sign in with your shooter handle to view the{' '}

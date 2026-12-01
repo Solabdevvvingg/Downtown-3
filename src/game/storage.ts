@@ -605,3 +605,33 @@ export function saveAvatarCustomisation(customisation: AvatarCustomisation): voi
   }
 }
 
+export function clearAllUserLocalData(): void {
+  const keys = [
+    HIGH_SCORE_STORAGE_KEY,
+    CAREER_STATS_STORAGE_KEY,
+    SELECTED_COURT_STORAGE_KEY,
+    SELECTED_BALL_SKIN_STORAGE_KEY,
+    LAST_HIGHLIGHT_STORAGE_KEY,
+    RIVALRIES_STORAGE_KEY,
+    GUEST_NAME_STORAGE_KEY,
+    LAST_VISIT_STORAGE_KEY,
+    INSTANT_REPLAY_STORAGE_KEY,
+    CAMERA_MODE_STORAGE_KEY,
+    SHOT_TRAJECTORY_STORAGE_KEY,
+    SHOT_METER_STORAGE_KEY,
+    AUDIO_VOLUME_STORAGE_KEY,
+    AUDIO_MUTED_STORAGE_KEY,
+    SHOT_SENSITIVITY_STORAGE_KEY,
+    HAPTIC_INTENSITY_STORAGE_KEY,
+    CAMERA_SHAKE_STORAGE_KEY,
+    AVATAR_CUSTOMISATION_STORAGE_KEY,
+  ];
+  try {
+    for (const key of keys) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
+

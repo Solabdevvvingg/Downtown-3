@@ -137,11 +137,11 @@ function getStreakBadgeMeta(streak: number): StreakBadgeMeta | null {
       id: 'HEAT_WAVE',
       label: 'Heat Wave',
       subLabel: 'Scorching',
-      borderClass: 'border-[#FDE047]',
-      bgClass: 'bg-[#1D1202]',
-      textClass: 'text-[#FEF08A]',
-      accentClass: 'bg-[#FDE047] text-[#05070B]',
-      glowShadow: 'shadow-[0_0_18px_rgba(253,224,71,0.34)]',
+      borderClass: 'border-white/15',
+      bgClass: 'bg-[#04060A]/80',
+      textClass: 'text-[#FEF08A]/90',
+      accentClass: 'bg-white/10 text-[#FEF08A]',
+      glowShadow: '',
       Icon: Sparkles,
     };
   }
@@ -150,11 +150,11 @@ function getStreakBadgeMeta(streak: number): StreakBadgeMeta | null {
       id: 'ON_FIRE',
       label: 'On Fire',
       subLabel: 'Unstoppable',
-      borderClass: 'border-[#FB923C]',
-      bgClass: 'bg-[#1E0B04]',
-      textClass: 'text-[#FED7AA]',
-      accentClass: 'bg-[#FB923C] text-[#05070B]',
-      glowShadow: 'shadow-[0_0_16px_rgba(251,146,60,0.3)]',
+      borderClass: 'border-white/15',
+      bgClass: 'bg-[#04060A]/80',
+      textClass: 'text-[#FED7AA]/90',
+      accentClass: 'bg-white/10 text-[#FED7AA]',
+      glowShadow: '',
       Icon: Flame,
     };
   }
@@ -163,11 +163,11 @@ function getStreakBadgeMeta(streak: number): StreakBadgeMeta | null {
       id: 'LOCKED_IN',
       label: 'Locked In',
       subLabel: 'Pure Rhythm',
-      borderClass: 'border-[#00ffaa]',
-      bgClass: 'bg-[#031C15]',
-      textClass: 'text-[#00ffaa]',
-      accentClass: 'bg-[#00ffaa] text-[#05070B]',
-      glowShadow: 'shadow-[0_0_14px_rgba(0,255,170,0.25)]',
+      borderClass: 'border-white/15',
+      bgClass: 'bg-[#04060A]/80',
+      textClass: 'text-[#00ffaa]/90',
+      accentClass: 'bg-white/10 text-[#00ffaa]',
+      glowShadow: '',
       Icon: Target,
     };
   }
@@ -176,11 +176,11 @@ function getStreakBadgeMeta(streak: number): StreakBadgeMeta | null {
       id: 'HEATING_UP',
       label: 'Heating Up',
       subLabel: 'Hot Hand',
-      borderClass: 'border-[#38BDF8]',
-      bgClass: 'bg-[#061826]',
-      textClass: 'text-[#7DD3FC]',
-      accentClass: 'bg-[#38BDF8] text-[#05070B]',
-      glowShadow: 'shadow-[0_0_12px_rgba(56,189,248,0.22)]',
+      borderClass: 'border-white/15',
+      bgClass: 'bg-[#04060A]/80',
+      textClass: 'text-[#7DD3FC]/90',
+      accentClass: 'bg-white/10 text-[#7DD3FC]',
+      glowShadow: '',
       Icon: TrendingUp,
     };
   }
@@ -461,47 +461,6 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
-          {/* Dynamic Shot Streak Badge */}
-          <AnimatePresence mode="wait">
-            {streakBadge && (
-              <motion.div
-                key={streakBadge.id}
-                initial={{ opacity: 0, y: -6, scale: 0.9 }}
-                animate={{ opacity: 1, y: 0, scale: [0.92, 1.05, 1] }}
-                exit={{ opacity: 0, y: -4, scale: 0.92 }}
-                transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                aria-label={`Shot streak badge: ${streakBadge.label}, ${hud.streak} straight`}
-                className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border rounded-[4px] px-2 sm:px-3 py-1 max-w-full ${streakBadge.bgClass} ${streakBadge.borderClass} ${streakBadge.glowShadow} ${
-                  isFatigueBlurActive
-                    ? 'ring-2 ring-[#020305] shadow-[0_0_0_2px_rgba(2,3,5,0.98),0_12px_28px_rgba(0,0,0,1)]'
-                    : ''
-                }`}
-              >
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <streakBadge.Icon className={`w-3.5 h-3.5 shrink-0 ${streakBadge.textClass}`} />
-                  <span
-                    className={`font-sans text-[10px] sm:text-xs font-extrabold uppercase tracking-wider leading-none whitespace-nowrap ${streakBadge.textClass} ${hudTextShadow}`}
-                  >
-                    {streakBadge.label}
-                  </span>
-                  <span className="hidden sm:inline font-mono text-[9px] font-semibold uppercase tracking-wider text-[#FFFFFF]/85 whitespace-nowrap">
-                    · {streakBadge.subLabel}
-                  </span>
-                </div>
-                <span
-                  className={`font-mono text-[9px] sm:text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded-[2px] leading-none tabular-nums whitespace-nowrap shrink-0 ${streakBadge.accentClass}`}
-                >
-                  <span className="sm:hidden">
-                    {hud.streak}×{activeStreakBonus > 0 ? ` · +${activeStreakBonus}` : ''}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {hud.streak} STREAK{activeStreakBonus > 0 ? ` · +${activeStreakBonus} BONUS` : ''}
-                  </span>
-                </span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           {/* Stamina Bar + Second Wind / Clutch Recovery Indicator */}
           <div
             className={`w-full border rounded-[4px] px-2 sm:px-3 py-1.5 transition-colors ${
@@ -708,6 +667,42 @@ export const GameHud: React.FC<GameHudProps> = ({
                 })}
               </div>
             </>
+          )}
+
+          {/* Subtle Non-Intrusive Shot Streak & Mobile Record Status (tucked below tracker so HUD never shifts) */}
+          <AnimatePresence mode="wait">
+            {streakBadge && (
+              <motion.div
+                key={streakBadge.id}
+                initial={{ opacity: 0, y: -3 }}
+                animate={{ opacity: 0.9, y: 0 }}
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ duration: 0.22 }}
+                aria-label={`Shot streak status: ${streakBadge.label}, ${hud.streak} straight`}
+                className={`inline-flex items-center gap-1.5 border rounded-[4px] px-2 py-0.5 max-w-full ${streakBadge.bgClass} ${streakBadge.borderClass}`}
+              >
+                <streakBadge.Icon className={`w-3 h-3 shrink-0 ${streakBadge.textClass}`} />
+                <span
+                  className={`font-mono text-[9px] sm:text-[10px] font-bold uppercase tracking-wider leading-none whitespace-nowrap ${streakBadge.textClass}`}
+                >
+                  {streakBadge.label}
+                </span>
+                <span
+                  className={`font-mono text-[9px] font-bold px-1 py-0.5 rounded-[2px] leading-none tabular-nums whitespace-nowrap shrink-0 ${streakBadge.accentClass}`}
+                >
+                  {hud.streak}×{activeStreakBonus > 0 ? ` · +${activeStreakBonus}` : ''}
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {hud.crowdReaction && hud.phase === 'PLAYING' && (
+            <div className="md:hidden inline-flex items-center gap-1.5 rounded-[4px] bg-[#04060A]/80 border border-white/15 px-2 py-0.5 max-w-full">
+              <Flame className="w-2.5 h-2.5 shrink-0" style={{ color: hud.crowdReaction.accentColor }} />
+              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-white/90 whitespace-nowrap tabular-nums">
+                Record · {hud.crowdReaction.streak} Straight
+              </span>
+            </div>
           )}
         </motion.div>
 

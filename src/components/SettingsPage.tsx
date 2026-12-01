@@ -40,6 +40,8 @@ import {
   HapticIntensity,
   UserProfile,
 } from '../game/types';
+import { formatCloudError } from '../lib/cloud';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ThreeBallPreview } from './three/ThreeBallPreview';
 
 interface SettingsPageProps {
@@ -77,6 +79,7 @@ interface SettingsPageProps {
   onSignOut: () => void;
   onResetDefaults: () => void;
   onClearLocalProgress: () => void;
+  onDeleteProfileAndData: () => Promise<void>;
 }
 
 const HAPTIC_OPTIONS: { value: HapticIntensity; label: string; detail: string }[] = [
@@ -309,8 +312,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onSignOut,
   onResetDefaults,
   onClearLocalProgress,
+  onDeleteProfileAndData,
 }) => {
   const [confirmClearData, setConfirmClearData] = useState(false);
+  const [confirmDeleteProfile, setConfirmDeleteProfile] = useState(false);
+  const [deletingProfile, setDeletingProfile] = useState(false);
+  const [deleteProfileError, setDeleteProfileError] = useState<string | null>(null);
+  const [profileDeletedNotice, setProfileDeletedNotice] = useState(false);
   const [defaultsJustReset, setDefaultsJustReset] = useState(false);
   const [dataJustCleared, setDataJustCleared] = useState(false);
 
@@ -344,6 +352,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setConfirmClearData(false);
     setDataJustCleared(true);
     window.setTimeout(() => setDataJustCleared(false), 2400);
+  };
+
+  const handleConfirmDeleteProfile = async () => {
+    if (deletingProfile) return;
+    setDeletingProfile(true);
+    setDeleteProfileError(null);
+    try {
+      await onDeleteProfileAndData();
+      setConfirmDeleteProfile(false);
+      setProfileDeletedNotice(true);
+      window.setTimeout(() => setProfileDeletedNotice(false), 4000);
+    } catch (err) {
+      setDeleteProfileError(formatCloudError(err));
+    } finally {
+      setDeletingProfile(false);
+    }
   };
 
   return (
@@ -1130,8 +1154,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </div>
           </section>
 
-          {/* Section 5: Data & Reset */}
+          {/* Section 5: Download Web App */}
           <section className="md:col-span-2 bg-[#0A0D14] border border-white/30 rounded-[4px] p-5">
+            <PWAInstallButton variant="card" />
+          </section>
+
+          {/* Section 6: Data, Privacy & Profile Deletion */}
+          <section className="md:col-span-2 bg-[#0A0D14] border border-white/30 rounded-[4px] p-5 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="min-w-0">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#F8FAFC] block">
@@ -1186,6 +1215,89 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   </button>
                 )}
               </div>
+            </div>
+
+            <div className="pt-5 border-t border-white/25">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#FCA5A5] block">
+                    Account &amp; Privacy
+                  </span>
+                  <h3 className="font-display text-base sm:text-lg font-extrabold uppercase tracking-tight text-[#FFFFFF] mt-0.5">
+                    Delete User Profile &amp; All Data
+                  </h3>
+                  <p className="text-xs text-[#F8FAFC] mt-1 leading-relaxed">
+                    {userProfile
+                      ? `Permanently delete @${userProfile.username}'s profile, career stats, PVP rankings, friendships, owned leagues, rivalries, and all local device data.`
+                      : 'Permanently delete your local shooter profile, saved stats, gear customisation, highlights, and rivalries from this device.'}
+                  </p>
+                </div>
+
+                {!confirmDeleteProfile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteProfileError(null);
+                      setConfirmDeleteProfile(true);
+                    }}
+                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[2px] bg-[#240A0E] border border-[#FCA5A5]/80 hover:bg-[#3A1118] hover:border-[#FCA5A5] font-mono text-xs font-bold uppercase tracking-wider text-[#FEE2E2] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Delete Profile &amp; Data</span>
+                  </button>
+                )}
+              </div>
+
+              {profileDeletedNotice && (
+                <div className="mt-3 text-xs font-semibold text-[#A7F3D0] bg-[#04241B] border border-[#00ffaa]/65 rounded-[2px] px-3 py-2">
+                  Your profile and user data have been permanently deleted.
+                </div>
+              )}
+
+              {confirmDeleteProfile && (
+                <div className="mt-4 bg-[#18070A] border border-[#FCA5A5]/80 rounded-[4px] p-4 space-y-3">
+                  <div className="text-xs text-[#FEE2E2] leading-relaxed">
+                    <strong className="text-[#FFFFFF] uppercase font-mono tracking-wider block mb-1">
+                      Permanent Deletion Warning
+                    </strong>
+                    This cannot be undone. All career records, unlocked courts/skins progress,
+                    rivalries, local settings
+                    {userProfile
+                      ? `, @${userProfile.username}'s handle, friendships, global PVP ranking, and any leagues you own`
+                      : ''}
+                    {' '}will be erased immediately.
+                  </div>
+
+                  {deleteProfileError && (
+                    <div className="text-xs font-semibold text-[#FEE2E2] bg-[#240A0E] border border-[#FCA5A5] rounded-[2px] px-3 py-2">
+                      {deleteProfileError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleConfirmDeleteProfile}
+                      disabled={deletingProfile}
+                      className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-[2px] bg-[#DC2626] hover:bg-[#EF4444] disabled:opacity-60 font-mono text-xs font-bold uppercase tracking-wider text-[#FFFFFF] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{deletingProfile ? 'Deleting...' : 'Confirm Delete Profile & Data'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteProfile(false);
+                        setDeleteProfileError(null);
+                      }}
+                      disabled={deletingProfile}
+                      className="min-h-[44px] px-4 py-2 rounded-[2px] bg-[#141824] border border-white/35 hover:border-white/60 font-mono text-xs font-bold uppercase tracking-wider text-[#FFFFFF] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>

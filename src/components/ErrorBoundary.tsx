@@ -19,8 +19,8 @@ export class ErrorBoundary extends React.Component<
     try {
       const parsed = JSON.parse(message) as { error?: string; operationType?: string; path?: string };
       if (parsed && typeof parsed.error === 'string') {
-        if (parsed.error.includes('Quota exceeded')) {
-          message = 'Daily Firestore quota exceeded. Please try again tomorrow.';
+        if (parsed.error.includes('Quota exceeded') || parsed.error.includes('429')) {
+          message = 'Cloud database rate limit reached. Please wait a moment and try again.';
         } else {
           message = `Database sync error (${parsed.operationType ?? 'read'}): ${parsed.error}`;
         }

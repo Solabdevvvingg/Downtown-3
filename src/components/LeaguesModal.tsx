@@ -14,14 +14,14 @@ import {
   X,
 } from 'lucide-react';
 import {
-  createLeagueAtomic,
+  createLeague,
   fetchLeagueMembers,
   fetchMyLeagues,
   fetchPublicLeagues,
   joinLeagueByCode,
   joinPublicLeague,
   leaveOrDisbandLeague,
-} from '../firebase';
+} from '../lib/cloud';
 import { PvpLeague, PvpLeagueMember, RivalryRecord, UserProfile } from '../game/types';
 import { findRivalryForUsername, RivalBadgeIcon } from './RivalBadgeIcon';
 
@@ -186,7 +186,7 @@ export const LeaguesModal: React.FC<LeaguesModalProps> = ({
     setSuccessMsg(null);
     setBusyAction(true);
     try {
-      const created = await createLeagueAtomic(
+      const created = await createLeague(
         userProfile.uid,
         userProfile.username,
         newName,

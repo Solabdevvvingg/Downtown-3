@@ -112,7 +112,7 @@ export class ThreeCourtEngine {
   public readonly maxAnisotropy: number;
 
   private readonly container: HTMLElement;
-  private readonly envRT: THREE.WebGLRenderTarget;
+  private readonly envRT: THREE.WebGLRenderTarget | null = null;
   private readonly fog: THREE.Fog;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly keyLight: THREE.DirectionalLight;
@@ -226,7 +226,11 @@ export class ThreeCourtEngine {
       ? 1
       : Math.min(8, this.renderer.capabilities.getMaxAnisotropy() || 1);
 
+    this.renderer.setClearColor('#090d16', 1);
+
     const dom = this.renderer.domElement;
+    dom.style.position = 'absolute';
+    dom.style.inset = '0';
     dom.style.display = 'block';
     dom.style.width = '100%';
     dom.style.height = '100%';
@@ -243,13 +247,18 @@ export class ThreeCourtEngine {
 
     this.camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.8, 260);
 
-    // 3. Studio PBR Environment via PMREM + RoomEnvironment
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRT = pmrem.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    // 3. Studio PBR Environment via PMREM + RoomEnvironment (non-fatal on restricted mobile GPUs)
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const roomEnv = new RoomEnvironment();
+      this.envRT = pmrem.fromScene(roomEnv, 0.04);
+      this.scene.environment = this.envRT.texture;
+      roomEnv.dispose();
+      pmrem.dispose();
+    } catch {
+      this.envRT = null;
+      this.scene.environment = null;
+    }
 
     // 4. Studio Arena Lighting
     this.hemiLight = new THREE.HemisphereLight('#a5c8ff', '#1b2030', 0.65);
@@ -1834,7 +1843,7 @@ export class ThreeCourtEngine {
         tremor;
     }
 
-    if (!this.canRenderFrame()) {
+    if (width < 2 || height < 2 || !this.canRenderFrame()) {
       return { shakePxX, shakePxY };
     }
 
@@ -1879,7 +1888,7 @@ export class ThreeCourtEngine {
     for (const mat of this.sharedMats) {
       mat.dispose();
     }
-    this.envRT.dispose();
+    this.envRT?.dispose();
     activeEngineCount = Math.max(0, activeEngineCount - 1);
     if (activeEngineCount === 0) {
       disposeAllProceduralTextures();

@@ -13,7 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { fetchRankingEntriesByUids } from '../firebase';
+import { fetchRankingEntriesByUids } from '../lib/cloud';
 import { normalizeOpponentKey } from '../game/storage';
 import {
   CareerStats,
